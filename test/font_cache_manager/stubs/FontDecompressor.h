@@ -15,6 +15,7 @@ class FontDecompressor {
   };
 
   void clearCache() { clearCacheCallCount++; }
+  void beginScope() {}
   int prewarmCache(const EpdFontData* fontData, const char* text) {
     (void)text;
     return prewarmCodepoints(fontData, nullptr, 0);

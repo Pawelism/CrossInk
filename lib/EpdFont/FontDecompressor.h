@@ -24,6 +24,12 @@ class FontDecompressor {
   // Free all cached data (page slots + hot group).
   void clearCache();
 
+  // Advance the prewarm scope generation without freeing retained page slots.
+  // Retained slots are reused across page turns when the same font face is
+  // prewarmed again, and older-scope slots are evicted on demand if a new face
+  // needs a slot.
+  void beginScope();
+
   // Pre-scan UTF-8 text and extract needed glyph bitmaps into a flat page slot.
   // Each group is decompressed once into a temp buffer; only needed glyphs are kept.
   // Returns the number of glyphs that couldn't be loaded (0 on full success).
@@ -69,7 +75,12 @@ class FontDecompressor {
     uint16_t glyphCount;
   };
   PageSlot pageSlots[MAX_PAGE_SLOTS] = {};
+  uint32_t slotGeneration[MAX_PAGE_SLOTS] = {};
+  uint32_t scopeGeneration = 1;
   uint8_t pageSlotCount = 0;
+
+  static constexpr uint32_t MAX_PERSISTENT_SLOT_BYTES = 24 * 1024;
+  bool canAcceptPrewarmSlot(const EpdFontData* fontData) const;
 
   // Hot group: last decompressed group (byte-aligned) for non-prewarmed fallback path.
   // Kept in byte-aligned format; individual glyphs are compacted on demand into hotGlyphBuf.

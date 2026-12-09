@@ -416,7 +416,9 @@ void TextBlock::renderOrMeasure(const GfxRenderer& renderer, int fontId, const i
   }
   fontId = resolvedFontId(renderer, fontId);
   const int baseFont = fontId;
-  const int baseline = maxAscender(renderer, baseFont);
+  const bool uniformWordFont = !wordSizesPresent && !wordFamilies;
+  const int baseAscender = uniformWordFont ? renderer.getFontAscenderSize(baseFont) : 0;
+  const int baseline = uniformWordFont ? baseAscender : maxAscender(renderer, baseFont);
   const uint16_t groups = generation ? STRIP_GROUPS : 1;
   const uint16_t groupSize = (numWords + groups - 1) / groups;
   for (uint16_t group = 0; group < groups; ++group) {
@@ -425,15 +427,29 @@ void TextBlock::renderOrMeasure(const GfxRenderer& renderer, int fontId, const i
     if (collectBounds) renderer.beginTextBounds(bounds);
     const uint16_t end = std::min<int>(numWords, (group + 1) * groupSize);
     for (uint16_t i = group * groupSize; i < end; i++) {
-      fontId = wordFontId(renderer, baseFont, i);
-      const int ascender = renderer.getFontAscenderSize(fontId);
+      fontId = uniformWordFont ? baseFont : wordFontId(renderer, baseFont, i);
+      const int ascender = uniformWordFont ? baseAscender : renderer.getFontAscenderSize(fontId);
       const char* word = visibleWordText(i);
       const uint16_t wordLen = visibleWordTextLen(i);
       const int wordX = wordXpos(i) + x;
       const EpdFontFamily::Style currentStyle = wordStyle(i);
       const uint8_t boundary = focusBoundary(i);
-      const auto baseDir =
-          static_cast<BidiUtils::BidiBaseDir>(BidiUtils::detectParagraphLevel(word, blockStyle.isRtl ? 1 : 0));
+      BidiUtils::BidiBaseDir baseDir = BidiUtils::BidiBaseDir::LTR;
+      if (blockStyle.isRtl) {
+        baseDir = static_cast<BidiUtils::BidiBaseDir>(BidiUtils::detectParagraphLevel(word, 1));
+      } else {
+        // Pure-ASCII words in LTR paragraphs cannot contain RTL strong characters.
+        bool hasNonAscii = false;
+        for (uint16_t k = 0; k < wordLen; ++k) {
+          if (static_cast<uint8_t>(word[k]) >= 0x80u) {
+            hasNonAscii = true;
+            break;
+          }
+        }
+        if (hasNonAscii) {
+          baseDir = static_cast<BidiUtils::BidiBaseDir>(BidiUtils::detectParagraphLevel(word, 0));
+        }
+      }
 
       const auto boldStyle = static_cast<EpdFontFamily::Style>(currentStyle | EpdFontFamily::BOLD);
       char boldBuf[40];
@@ -641,24 +657,24 @@ bool TextBlock::serialize(Print& file) const {
 }
 
 std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
-  uint16_t wc = 0;
-  uint8_t hasFocus = 0;
-  uint8_t hasGuideDots = 0;
-  uint8_t hasWordFlags = 0;
-  uint8_t hasWordSpaces = 0;
-  uint8_t hasWordSizes = 0;
-  uint8_t hasSourceRanges = 0;
-  uint8_t initialLetterBytes = 0;
-  int8_t characterSpacing = 0;
-  uint16_t textBytes = 0;
-  if (!serialization::tryReadPod(file, wc) || !serialization::tryReadPod(file, hasFocus) ||
-      !serialization::tryReadPod(file, hasGuideDots) || !serialization::tryReadPod(file, hasWordFlags) ||
-      !serialization::tryReadPod(file, hasWordSpaces) || !serialization::tryReadPod(file, hasWordSizes) ||
-      !serialization::tryReadPod(file, hasSourceRanges) || !serialization::tryReadPod(file, characterSpacing) ||
-      !serialization::tryReadPod(file, initialLetterBytes) || !serialization::tryReadPod(file, textBytes)) {
+  // Batch the 12-byte fixed header into one read instead of 10 tiny SD reads per line.
+  uint8_t headerBuf[12];
+  if (file.read(headerBuf, sizeof(headerBuf)) != static_cast<int>(sizeof(headerBuf))) {
     LOG_ERR("TXB", "Deserialization failed: could not read block header");
     return nullptr;
   }
+  uint16_t wc = 0;
+  uint16_t textBytes = 0;
+  memcpy(&wc, headerBuf + 0, sizeof(wc));
+  const uint8_t hasFocus = headerBuf[2];
+  const uint8_t hasGuideDots = headerBuf[3];
+  const uint8_t hasWordFlags = headerBuf[4];
+  const uint8_t hasWordSpaces = headerBuf[5];
+  const uint8_t hasWordSizes = headerBuf[6];
+  const uint8_t hasSourceRanges = headerBuf[7];
+  const int8_t characterSpacing = static_cast<int8_t>(headerBuf[8]);
+  const uint8_t initialLetterBytes = headerBuf[9];
+  memcpy(&textBytes, headerBuf + 10, sizeof(textBytes));
 
   if (wc > MAX_WORDS_PER_TEXT_BLOCK) {
     LOG_ERR("TXB", "Deserialization failed: word count %u exceeds maximum", wc);
@@ -802,25 +818,43 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
   }
 
   BlockStyle& blockStyle = block->blockStyle;
-  if (!serialization::tryReadPod(file, blockStyle.alignment) ||
-      !serialization::tryReadPod(file, blockStyle.textAlignDefined) ||
-      !serialization::tryReadPod(file, blockStyle.marginTop) ||
-      !serialization::tryReadPod(file, blockStyle.marginBottom) ||
-      !serialization::tryReadPod(file, blockStyle.marginLeft) ||
-      !serialization::tryReadPod(file, blockStyle.marginRight) ||
-      !serialization::tryReadPod(file, blockStyle.paddingTop) ||
-      !serialization::tryReadPod(file, blockStyle.paddingBottom) ||
-      !serialization::tryReadPod(file, blockStyle.paddingLeft) ||
-      !serialization::tryReadPod(file, blockStyle.paddingRight) ||
-      !serialization::tryReadPod(file, blockStyle.textIndent) ||
-      !serialization::tryReadPod(file, blockStyle.textIndentDefined) ||
-      !serialization::tryReadPod(file, blockStyle.isRtl) ||
-      !serialization::tryReadPod(file, blockStyle.directionDefined) ||
-      !serialization::tryReadPod(file, blockStyle.fontSize) ||
-      !serialization::tryReadPod(file, blockStyle.lineHeight) ||
-      !serialization::tryReadPod(file, blockStyle.ruledTextOffset) ||
-      (blockStyle.fontSize != 0 &&
-       (blockStyle.fontSize < ScalableContentMinPointSize || blockStyle.fontSize > ScalableContentMaxPointSize))) {
+  // Batch the 17 trailing BlockStyle PODs into a single SD read per line.
+  constexpr size_t STYLE_BYTES =
+      sizeof(blockStyle.alignment) + sizeof(blockStyle.textAlignDefined) + sizeof(blockStyle.marginTop) +
+      sizeof(blockStyle.marginBottom) + sizeof(blockStyle.marginLeft) + sizeof(blockStyle.marginRight) +
+      sizeof(blockStyle.paddingTop) + sizeof(blockStyle.paddingBottom) + sizeof(blockStyle.paddingLeft) +
+      sizeof(blockStyle.paddingRight) + sizeof(blockStyle.textIndent) + sizeof(blockStyle.textIndentDefined) +
+      sizeof(blockStyle.isRtl) + sizeof(blockStyle.directionDefined) + sizeof(blockStyle.fontSize) +
+      sizeof(blockStyle.lineHeight) + sizeof(blockStyle.ruledTextOffset);
+  uint8_t styleBuf[STYLE_BYTES];
+  if (file.read(styleBuf, sizeof(styleBuf)) != static_cast<int>(sizeof(styleBuf))) {
+    LOG_ERR("TXB", "Deserialization failed: truncated block style metadata");
+    return nullptr;
+  }
+  size_t off = 0;
+  const auto readField = [&](auto& field) {
+    memcpy(&field, styleBuf + off, sizeof(field));
+    off += sizeof(field);
+  };
+  readField(blockStyle.alignment);
+  readField(blockStyle.textAlignDefined);
+  readField(blockStyle.marginTop);
+  readField(blockStyle.marginBottom);
+  readField(blockStyle.marginLeft);
+  readField(blockStyle.marginRight);
+  readField(blockStyle.paddingTop);
+  readField(blockStyle.paddingBottom);
+  readField(blockStyle.paddingLeft);
+  readField(blockStyle.paddingRight);
+  readField(blockStyle.textIndent);
+  readField(blockStyle.textIndentDefined);
+  readField(blockStyle.isRtl);
+  readField(blockStyle.directionDefined);
+  readField(blockStyle.fontSize);
+  readField(blockStyle.lineHeight);
+  readField(blockStyle.ruledTextOffset);
+  if (blockStyle.fontSize != 0 &&
+      (blockStyle.fontSize < ScalableContentMinPointSize || blockStyle.fontSize > ScalableContentMaxPointSize)) {
     LOG_ERR("TXB", "Deserialization failed: truncated block style metadata");
     return nullptr;
   }

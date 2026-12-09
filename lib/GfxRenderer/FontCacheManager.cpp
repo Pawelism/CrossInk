@@ -231,7 +231,13 @@ FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager, const Pr
     : manager_(&manager), policy_(policy) {
   manager_->scanMode_ = ScanMode::Scanning;
   if (policy_ != PreparationPolicy::IdleScalable) {
-    manager_->clearCache();
+    // Retain built-in FontDecompressor slots across page turns (advancing the
+    // scope generation so stale faces can be evicted on demand) while clearing
+    // per-page SD card font caches.
+    if (manager_->fontDecompressor_) manager_->fontDecompressor_->beginScope();
+    for (auto& [id, font] : manager_->sdCardFonts_) {
+      font->clearCache();
+    }
     manager_->resetStats();
   }
   manager_->scanCodepointCount_ = 0;
@@ -363,7 +369,11 @@ FontCacheManager::PrewarmScope::~PrewarmScope() {
       manager_->scanCodepointCount_ = manager_->scanFontCount_ = 0;
     } else {
       endScanAndPrewarm();  // no-op if already called
-      manager_->clearCache();
+      // Keep built-in FontDecompressor slots warm for the next page turn;
+      // explicit clearCache()/releaseSdFontCaches() still frees everything.
+      for (auto& [id, font] : manager_->sdCardFonts_) {
+        font->clearCache();
+      }
     }
   }
 }
