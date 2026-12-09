@@ -31,7 +31,13 @@ class HalFile : public Print {
   HalFile(std::shared_ptr<HostFileData> data, std::string name) : data_(std::move(data)), name_(std::move(name)) {}
   int read(void* output, size_t length) {
     if (!data_) return 0;
-    if (name_ == faults.readErrorPath && cursor_ >= faults.readErrorAfter) return faults.shortRead ? 0 : -1;
+    if (name_ == faults.readErrorPath) {
+      if (cursor_ >= faults.readErrorAfter) return faults.shortRead ? 0 : -1;
+      if (cursor_ + length > faults.readErrorAfter) {
+        if (!faults.shortRead) return -1;
+        length = faults.readErrorAfter - cursor_;
+      }
+    }
     const size_t n = std::min(length, data_->bytes.size() - std::min(cursor_, data_->bytes.size()));
     if (n) std::copy_n(data_->bytes.data() + cursor_, n, static_cast<uint8_t*>(output));
     cursor_ += n;

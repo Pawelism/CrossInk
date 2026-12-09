@@ -3,6 +3,9 @@
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#if !defined(SIMULATOR) && !defined(DAILY_READING_STATS_TEST)
+#include <HalPowerManager.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -78,42 +81,32 @@ bool readSlot(uint32_t first, uint8_t count, int slot, bool& exists, bool& valid
     LOG_ERR("DailyStats", "Cannot read monthly snapshot: %s", path);
     return false;
   }
-  uint8_t data[12]{};
+  uint8_t buf[MONTH_BYTES]{};
   const size_t size = file.fileSize();
-  const int n = file.read(data, sizeof(data));
-  if (n < 0 || (size == MONTH_BYTES && n != sizeof(data))) {
+  const int n = file.read(buf, sizeof(buf));
+  if (n < 0 || (size == MONTH_BYTES && static_cast<size_t>(n) != MONTH_BYTES)) {
     file.close();
-    LOG_ERR("DailyStats", "Monthly header read failed: %s", path);
+    LOG_ERR("DailyStats", "Monthly snapshot read failed: %s", path);
     return false;
   }
-  if (size > MONTH_BYTES || (n > 0 && data[0] > 2)) {
+  if (size > MONTH_BYTES || (n > 0 && buf[0] > 2)) {
     file.close();
     LOG_ERR("DailyStats", "Refusing newer monthly snapshot: %s", path);
     return false;
   }
-  bool ok = size == MONTH_BYTES && n == sizeof(data) && data[0] == 2 && data[1] == 'D' && data[2] == 'R' &&
-            data[3] == 0 && le32(data + 4) == first;
-  generation = le32(data + 8);
-  uint32_t hash = hashBytes(2166136261u, data, sizeof(data));
+  bool ok = size == MONTH_BYTES && static_cast<size_t>(n) == MONTH_BYTES && buf[0] == 2 && buf[1] == 'D' &&
+            buf[2] == 'R' && buf[3] == 0 && le32(buf + 4) == first;
+  generation = le32(buf + 8);
+  const uint32_t hash = ok ? hashBytes(2166136261u, buf, MONTH_BYTES - 4) : 0;
   for (size_t i = 0; ok && i < 31; ++i) {
-    if (file.read(data, 8) != 8) {
-      file.close();
-      LOG_ERR("DailyStats", "Monthly record read failed: %s", path);
-      return false;
-    }
-    hash = hashBytes(hash, data, 8);
-    const Counter counter{le32(data), le32(data + 4)};
+    const uint8_t* entry = buf + 12 + i * 8;
+    const Counter counter{le32(entry), le32(entry + 4)};
     ok = ok && counter.uploaded <= counter.seconds && (i < count || (!counter.seconds && !counter.uploaded));
     // Cleanup also proves that the newest acknowledgments cover every older total.
     if (synced && counter.seconds > synced[i].uploaded) ok = false;
     if (counters) counters[i] = counter;
   }
-  if (ok && file.read(data, 4) != 4) {
-    file.close();
-    LOG_ERR("DailyStats", "Monthly checksum read failed: %s", path);
-    return false;
-  }
-  ok = ok && le32(data) == hash;
+  ok = ok && le32(buf + MONTH_BYTES - 4) == hash;
   const bool closed = file.close();
   if (!closed) {
     LOG_ERR("DailyStats", "Cannot close monthly snapshot");
@@ -160,27 +153,32 @@ bool saveMonth(uint32_t first, uint8_t count, Month& month) {
   }
   const int target = month.slot == 0 ? 1 : 0;
   const uint32_t generation = month.generation + 1;
-  char path[64];
-  monthPath(path, first, target);
-  FsFile file;
-  if (!Storage.openFileForWrite("DailyStats", path, file)) {
-    LOG_ERR("DailyStats", "Cannot write monthly snapshot");
-    return false;
+  bool ok = false;
+  bool closed = false;
+  {
+    char path[64];
+    monthPath(path, first, target);
+    FsFile file;
+    if (!Storage.openFileForWrite("DailyStats", path, file)) {
+      LOG_ERR("DailyStats", "Cannot write monthly snapshot");
+      return false;
+    }
+    uint8_t buf[MONTH_BYTES]{};
+    buf[0] = 2;
+    buf[1] = 'D';
+    buf[2] = 'R';
+    buf[3] = 0;
+    put32(buf + 4, first);
+    put32(buf + 8, generation);
+    for (size_t i = 0; i < 31; ++i) {
+      uint8_t* entry = buf + 12 + i * 8;
+      put32(entry, month.days[i].seconds);
+      put32(entry + 4, month.days[i].uploaded);
+    }
+    put32(buf + MONTH_BYTES - 4, hashBytes(2166136261u, buf, MONTH_BYTES - 4));
+    ok = file.write(buf, sizeof(buf)) == sizeof(buf) && file.sync();
+    closed = file.close();
   }
-  uint8_t data[12] = {2, 'D', 'R', 0};
-  put32(data + 4, first);
-  put32(data + 8, generation);
-  uint32_t hash = hashBytes(2166136261u, data, sizeof(data));
-  bool ok = file.write(data, sizeof(data)) == sizeof(data);
-  for (const auto& counter : month.days) {
-    put32(data, counter.seconds);
-    put32(data + 4, counter.uploaded);
-    hash = hashBytes(hash, data, 8);
-    if (ok) ok = file.write(data, 8) == 8;
-  }
-  put32(data, hash);
-  ok = ok && file.write(data, 4) == 4 && file.sync();
-  const bool closed = file.close();
   bool exists = false, valid = false;
   uint32_t verifiedGeneration = 0;
   if (!ok || !closed || !readSlot(first, count, target, exists, valid, verifiedGeneration) || !valid ||
@@ -371,6 +369,9 @@ bool pruneMonth(uint32_t first, uint8_t count) {
 }
 bool save(Cache& c) {
   if (!c.dirty) return true;
+#if !defined(SIMULATOR) && !defined(DAILY_READING_STATS_TEST)
+  HalPowerManager::Lock powerLock;
+#endif
   if (!write(c.day, c.counter)) return false;
   c.dirty = 0;
   return true;

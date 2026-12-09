@@ -113,8 +113,11 @@ bool Session::accept(const char* bookPath, const ReadingStatsDateTime& end, cons
   const uint64_t utcStart = localStart - int64_t(minutes) * 60;
   // Normalize subsecond RTC rounding to measured seconds, never add idle time.
   const uint64_t utcEnd = utcStart + seconds;
+  // Allow up to 15 s of page-turn / HALF_REFRESH / chapter-boundary render
+  // latency between consecutive pages without splitting the active session and
+  // forcing a synchronous SD flush inside the next turn.
   if (pending.seconds && (pending.utcOffsetMinutes != minutes || utcStart < pending.endedAt ||
-                          utcStart > pending.endedAt + 2 || utcEnd - pending.startedAt > 86400)) {
+                          utcStart > pending.endedAt + 15 || utcEnd - pending.startedAt > 86400)) {
     if (!flush()) return false;
   }
   if (!pending.seconds) {
