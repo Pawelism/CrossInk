@@ -2009,10 +2009,13 @@ void EpubReaderActivity::checkpointReadingStatsWhenIdle() {
     return;
   }
   if (!statsSaveDelay.ready(now) || (pageShownAtMs != 0 && uint32_t(now - pageShownAtMs) < 1000)) return;
-  statsSaveDelay.defer(now);  // Failed writes retry at most once per quiet second.
-  if (!readingSessionJournal.checkpointIfDue()) LOG_ERR("SessionStats", "Reading session checkpoint deferred");
-  // A captured press during the journal write gets priority over the next file.
-  if (mappedInput.hasPendingActivity()) {
+  statsSaveDelay.defer(now);  // Pace at most one checkpoint stage per quiet second.
+  const uint32_t revBefore = readingSessionJournal.revision();
+  if (!readingSessionJournal.checkpointIfDue()) {
+    LOG_ERR("SessionStats", "Reading session checkpoint deferred");
+  }
+  if (readingSessionJournal.revision() != revBefore || mappedInput.hasPendingActivity()) {
+    // Yield back to the main loop before the next SD stage so input stays responsive.
     statsSaveDelay.defer(millis());
     return;
   }
@@ -2021,6 +2024,12 @@ void EpubReaderActivity::checkpointReadingStatsWhenIdle() {
     if (saveReadingSessionCheckpoint(stats, globalStats, sessionReadingSeconds, &readingSessionDates,
                                      epub->getCachePath())) {
       statsCheckpointRevision = readingSessionJournal.revision();
+      statsSaveDelay.defer(millis());
+      return;
+    }
+    if (mappedInput.hasPendingActivity()) {
+      statsSaveDelay.defer(millis());
+      return;
     }
   }
   if (!DailyReadingStats::checkpointIfDue()) LOG_ERR("DailyStats", "Reading counters checkpoint deferred");
@@ -3778,6 +3787,7 @@ void EpubReaderActivity::applyKeptPosition(const KeptPosition::Offer& offer) {
 
 void EpubReaderActivity::flushPendingSyncMark() {
   if (!pendingSyncDue.exchange(false, std::memory_order_relaxed) || !epub) return;
+  HalPowerManager::Lock powerLock;
   // Reading moves the position and, only with tracking on, the book's stats.
   pendingSync.mark(epub->getPath(),
                    SyncPending::PROGRESS_BIT | (statsTrackingActive ? SyncPending::STATS_BIT : uint8_t{0}));
@@ -3791,7 +3801,7 @@ void EpubReaderActivity::loop() {
   }
   if (mappedInput.hasPendingActivity() || RenderLock::peek()) statsSaveDelay.defer(millis());
   pluginEvents.pollWhenIdle(getCurrentBookPath());
-  flushPendingSyncMark();
+  if (!RenderLock::peek() && !mappedInput.hasPendingActivity()) flushPendingSyncMark();
   if (keptOffer && !keptOfferShown && offerKeptPosition()) return;
   if (!hyphenationPackChecked && checkHyphenationPack()) return;
   syncStatsTrackingState();
