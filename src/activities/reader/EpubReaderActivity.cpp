@@ -8786,9 +8786,14 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     } else if (pagesUntilFullRefresh <= 1) {
       // Cleanup turns still need the stronger HALF pass, but X3 grayscale
       // overlays settle better if the OEM precondition step runs before the
-      // gray planes are written.
+      // gray planes are written. Launch preconditioning asynchronously when
+      // supported so CPU grayscale rendering overlaps the ~450 ms settle pass.
       renderer.displayBuffer(pagesUntilFullRefresh < 0 ? manualScreenRefreshMode() : HalDisplay::HALF_REFRESH);
-      renderer.preconditionGrayscale();
+      if (deferredGrayBase) {
+        asyncGrayBasePending = renderer.preconditionGrayscaleAsync();
+      } else {
+        renderer.preconditionGrayscale();
+      }
       pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
     } else if (overlapRefresh) {
       ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, ReaderUtils::PageRefresh::Async);

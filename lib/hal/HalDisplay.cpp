@@ -248,6 +248,16 @@ void HalDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, uint1
   einkDisplay.preconditionGrayscale(x, y, w, h);
 }
 
+bool HalDisplay::preconditionGrayscaleAsync() {
+#ifdef SIMULATOR
+  preconditionGrayscale();
+  return false;
+#else
+  HalSpiBus::Lock spiLock;
+  return einkDisplay.preconditionGrayscaleAsync();
+#endif
+}
+
 void HalDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) { einkDisplay.copyGrayscaleLsbBuffers(lsbBuffer); }
 
 void HalDisplay::copyGrayscaleMsbBuffers(const uint8_t* msbBuffer) { einkDisplay.copyGrayscaleMsbBuffers(msbBuffer); }

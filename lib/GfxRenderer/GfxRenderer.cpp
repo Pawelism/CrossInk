@@ -4171,6 +4171,14 @@ bool GfxRenderer::displayGrayscaleBaseAsync(HalDisplay::RefreshMode fallback) co
   return display.displayGrayscaleBaseAsync(fallback);
 }
 
+bool GfxRenderer::preconditionGrayscaleAsync() const {
+  if (fadingFix) {
+    preconditionGrayscale();
+    return false;
+  }
+  return display.preconditionGrayscaleAsync();
+}
+
 void GfxRenderer::copyGrayscalePlanes(const uint8_t* lsb, const uint8_t* msb) const {
   display.copyGrayscaleBuffers(lsb, msb);
 }

@@ -113,6 +113,7 @@ class HalDisplay {
   // are written; no-op on X4. See EInkDisplay::preconditionGrayscale.
   void preconditionGrayscale();
   void preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
+  bool preconditionGrayscaleAsync();
 
   // Display the framebuffer as the base frame for a grayscale overlay that
   // follows. X3 uses the OEM differential base waveform ("AA-pre-BW(mid)");
