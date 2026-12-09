@@ -106,8 +106,12 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
                            const bool needsImageGrayscale, uint8_t* scratch, const size_t scratchSize,
                            const bool asyncRefreshPending, bool* imageReplayFailed) {
   if (imageReplayFailed) *imageReplayFailed = false;
+  bool refreshPending = asyncRefreshPending;
   const auto failedImageReplay = [&]() {
-    if (asyncRefreshPending) renderer.waitRefreshComplete();
+    if (refreshPending) {
+      renderer.waitRefreshComplete();
+      refreshPending = false;
+    }
     renderer.setRenderMode(GfxRenderer::BW);
     if (imageReplayFailed) *imageReplayFailed = true;
     return false;
@@ -134,11 +138,13 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
     return ok;
   };
 
-  // Async overlap uses up to two additional whole-plane buffers (~48 KB each).
-  // Keep these transient and off the task stack, leaving enough total and
-  // contiguous heap for the next render allocations.
-  constexpr size_t PLANE_BUFFER_FREE_HEAP_RESERVE = 60000;
-  constexpr size_t PLANE_BUFFER_MAX_ALLOC_RESERVE = 16 * 1024;
+  // Async overlap uses up to two transient whole-plane buffers (~48-52 KiB each),
+  // freed immediately after upload. Nothing allocates during text grayscale
+  // rasterization, so on PSRAM-less C3 (e.g. Xteink X3) a 24 KiB free-heap
+  // reserve lets a single 52 KiB LSB plane render in parallel with the ~450 ms
+  // panel refresh while keeping ample safety headroom.
+  constexpr size_t PLANE_BUFFER_FREE_HEAP_RESERVE = 24 * 1024;
+  constexpr size_t PLANE_BUFFER_MAX_ALLOC_RESERVE = 4 * 1024;
   const bool usePsramPlanes = psramHeapAvailable();
   const auto planeBufferFits = [planeBytes, usePsramPlanes] {
     if (usePsramPlanes) {
@@ -166,24 +172,46 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
               static_cast<unsigned>(planeBytes), msbPlaneBuf ? 2U : 1U, heap.freeHeap, heap.maxAllocHeap);
 #endif
     }
-#if defined(BOARD_HAS_PSRAM) || (defined(FREEINK_FB_PSRAM) && FREEINK_FB_PSRAM) || defined(CROSSINK_MEMORY_TEST)
-    if (usePsramPlanes && msbPlaneBuf && needsTextGrayscale && !needsImageGrayscale && !renderer.grayPlanesAreAbsolute()) {
+    int preRenderedMsbRows = 0;
+    if (msbPlaneBuf && needsTextGrayscale && !needsImageGrayscale && !renderer.grayPlanesAreAbsolute()) {
       renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
       renderer.beginGrayPairTarget(lsbPlaneBuf.get(), msbPlaneBuf.get());
       renderer.clearScreen(0x00);
       page.renderText(renderer, fontId, marginLeft, marginTop, foregroundBlack);
       renderer.endStripTarget();
-    } else
-#endif
-    {
+    } else {
       if (!renderPlaneToBuffer(GfxRenderer::GRAYSCALE_LSB, lsbPlaneBuf.get())) return failedImageReplay();
-      if (msbPlaneBuf && !renderPlaneToBuffer(GfxRenderer::GRAYSCALE_MSB, msbPlaneBuf.get())) return failedImageReplay();
+      if (msbPlaneBuf) {
+        if (!renderPlaneToBuffer(GfxRenderer::GRAYSCALE_MSB, msbPlaneBuf.get())) return failedImageReplay();
+      } else if (asyncRefreshPending && !needsImageGrayscale && needsTextGrayscale && scratch &&
+                 scratchSize >= static_cast<size_t>(displayWidthBytes)) {
+        preRenderedMsbRows =
+            static_cast<int>(std::min(scratchSize / displayWidthBytes, static_cast<size_t>(displayHeight)));
+        renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+        renderer.beginStripTarget(scratch, 0, preRenderedMsbRows);
+        renderer.clearScreen(0x00);
+        page.renderText(renderer, fontId, marginLeft, marginTop, foregroundBlack);
+        renderer.endStripTarget();
+      }
     }
 
     renderer.waitRefreshComplete();
+    refreshPending = false;
     renderer.writeGrayscalePlaneStrip(true, lsbPlaneBuf.get(), 0, displayHeight);
     if (msbPlaneBuf) {
       renderer.writeGrayscalePlaneStrip(false, msbPlaneBuf.get(), 0, displayHeight);
+    } else if (preRenderedMsbRows > 0) {
+      const size_t prefixBytes = static_cast<size_t>(preRenderedMsbRows) * displayWidthBytes;
+      memcpy(lsbPlaneBuf.get(), scratch, prefixBytes);
+      if (preRenderedMsbRows < displayHeight) {
+        renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+        renderer.beginStripTarget(lsbPlaneBuf.get() + prefixBytes, preRenderedMsbRows,
+                                  displayHeight - preRenderedMsbRows);
+        renderer.clearScreen(0x00);
+        page.renderText(renderer, fontId, marginLeft, marginTop, foregroundBlack);
+        renderer.endStripTarget();
+      }
+      renderer.writeGrayscalePlaneStrip(false, lsbPlaneBuf.get(), 0, displayHeight);
     } else {
       if (!renderPlaneToBuffer(GfxRenderer::GRAYSCALE_MSB, lsbPlaneBuf.get())) return failedImageReplay();
       renderer.writeGrayscalePlaneStrip(false, lsbPlaneBuf.get(), 0, displayHeight);
@@ -195,23 +223,12 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
     return true;
   }
 
-  if (asyncRefreshPending) {
-    // Controller writes and the BW snapshot fallback both need the refresh to
-    // be complete when the whole-plane allocation cannot be satisfied.
-    renderer.waitRefreshComplete();
-#if defined(ENABLE_SERIAL_LOG) && defined(LOG_LEVEL) && LOG_LEVEL >= 2
-    const auto internal = MemoryBudget::snapshot();
-    const auto psram = MemoryBudget::psramSnapshot();
-    LOG_DBG("EPS", "Grayscale plane staging unavailable; using strip scratch (plane=%u internal=%u/%u psram=%u/%u)",
-            static_cast<unsigned>(planeBytes), internal.freeHeap, internal.maxAllocHeap, psram.freeHeap,
-            psram.maxAllocHeap);
-#endif
-  }
-
   const size_t requiredScratchSize =
       static_cast<size_t>(displayWidthBytes) * std::min(displayHeight, GRAYSCALE_STRIP_ROWS);
   if (!scratch || scratchSize < requiredScratchSize) {
     if (asyncRefreshPending) {
+      renderer.waitRefreshComplete();
+      refreshPending = false;
       // The shadow-free async update does not rebuild the controller's
       // differential baseline. Re-sync it even when grayscale is skipped.
       renderer.cleanupGrayscaleWithFrameBuffer();
@@ -224,12 +241,86 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
   // and the display/cleanup sequence remain unchanged.
   const int scratchRows =
       static_cast<int>(std::min(scratchSize / displayWidthBytes, static_cast<size_t>(displayHeight)));
+  // On PSRAM-less C3 strip fallback, try a tiny companion strip (~8 KiB) so
+  // both LSB and MSB rasterize in a single page traversal instead of two.
+  constexpr size_t PAIRED_STRIP_HEAP_RESERVE = 16 * 1024;
+  HeapByteBuffer msbStripBuf;
+  int pairedStripRows = 0;
+  if (needsTextGrayscale && !needsImageGrayscale && !renderer.grayPlanesAreAbsolute()) {
+    const size_t msbStripBytes = static_cast<size_t>(displayWidthBytes) * std::min(scratchRows, displayHeight);
+    if (usePsramPlanes) {
+      msbStripBuf = makePsramByteBufferNoThrow(msbStripBytes);
+    } else if (ESP.getFreeHeap() >= msbStripBytes + PAIRED_STRIP_HEAP_RESERVE &&
+               ESP.getMaxAllocHeap() >= msbStripBytes + 4 * 1024) {
+      msbStripBuf = makeHeapByteBufferNoThrow(msbStripBytes);
+    }
+    if (msbStripBuf) {
+      pairedStripRows = std::min(scratchRows, displayHeight);
+    }
+  }
+  const int activeStripRows = pairedStripRows > 0 ? pairedStripRows : scratchRows;
   // Capture complete line bounds on the first strip; later strips skip all
   // word shaping, font lookups and decorations for lines they cannot touch.
-  const GfxRenderer::TextCullingScope textCulling(renderer, scratchRows < displayHeight);
+  const GfxRenderer::TextCullingScope textCulling(renderer, activeStripRows < displayHeight);
+  bool firstStripPreRendered = false;
+  if (asyncRefreshPending) {
+    if (!needsImageGrayscale && needsTextGrayscale) {
+      const int firstRows = std::min(activeStripRows, displayHeight);
+      renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+      if (msbStripBuf) {
+        renderer.beginGrayPairStripTarget(scratch, msbStripBuf.get(), 0, firstRows);
+      } else {
+        renderer.beginStripTarget(scratch, 0, firstRows);
+      }
+      renderer.clearScreen(0x00);
+      page.renderText(renderer, fontId, marginLeft, marginTop, foregroundBlack);
+      renderer.endStripTarget();
+      firstStripPreRendered = true;
+    }
+    renderer.waitRefreshComplete();
+    refreshPending = false;
+#if defined(ENABLE_SERIAL_LOG) && defined(LOG_LEVEL) && LOG_LEVEL >= 2
+    const auto internal = MemoryBudget::snapshot();
+    const auto psram = MemoryBudget::psramSnapshot();
+    LOG_DBG("EPS", "Grayscale plane staging unavailable; using %s strip scratch (plane=%u internal=%u/%u psram=%u/%u)",
+            msbStripBuf ? "paired" : "single", static_cast<unsigned>(planeBytes), internal.freeHeap,
+            internal.maxAllocHeap, psram.freeHeap, psram.maxAllocHeap);
+#endif
+  }
+
+  if (msbStripBuf) {
+    renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+    int y = 0;
+    if (firstStripPreRendered) {
+      const int firstRows = std::min(activeStripRows, displayHeight);
+      renderer.writeGrayscalePlaneStrip(true, scratch, 0, firstRows);
+      renderer.writeGrayscalePlaneStrip(false, msbStripBuf.get(), 0, firstRows);
+      y = firstRows;
+    }
+    for (; y < displayHeight; y += activeStripRows) {
+      const int rows = std::min(activeStripRows, displayHeight - y);
+      renderer.beginGrayPairStripTarget(scratch, msbStripBuf.get(), y, rows);
+      renderer.clearScreen(0x00);
+      page.renderText(renderer, fontId, marginLeft, marginTop, foregroundBlack);
+      renderer.endStripTarget();
+      renderer.writeGrayscalePlaneStrip(true, scratch, y, rows);
+      renderer.writeGrayscalePlaneStrip(false, msbStripBuf.get(), y, rows);
+    }
+    renderer.setRenderMode(GfxRenderer::BW);
+    renderer.displayGrayBuffer();
+    renderer.cleanupGrayscaleWithFrameBuffer();
+    return true;
+  }
+
   const auto renderPlane = [&](const GfxRenderer::RenderMode mode, const bool lsbPlane) {
     renderer.setRenderMode(mode);
-    for (int y = 0; y < displayHeight; y += scratchRows) {
+    int y = 0;
+    if (lsbPlane && firstStripPreRendered) {
+      const int firstRows = std::min(scratchRows, displayHeight);
+      renderer.writeGrayscalePlaneStrip(true, scratch, 0, firstRows);
+      y = firstRows;
+    }
+    for (; y < displayHeight; y += scratchRows) {
       const int rows = std::min(scratchRows, displayHeight - y);
       renderer.beginStripTarget(scratch, y, rows);
       renderer.clearScreen(0x00);

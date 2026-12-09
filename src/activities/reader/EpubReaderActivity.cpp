@@ -8730,8 +8730,11 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     return true;
   }
   const bool tiledGrayscale = needsAnyGrayscale && renderer.supportsStripGrayscale();
+  const bool deferredGrayBase = tiledGrayscale && !pageHasImages && !renderer.isSdCardFont(fontId) &&
+                                renderer.supportsDeferredGrayscaleBase();
   const bool overlapRefresh =
       tiledGrayscale && !pageHasImages && pagesUntilFullRefresh > 1 && renderer.supportsAsyncGrayscaleBase();
+  bool asyncGrayBasePending = false;
   if (pageHasImages && !deferImageLoading) {
     // Keep the legacy blank/base sequence unless the controller can transition
     // directly to the complete image base.
@@ -8789,6 +8792,11 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
       pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
     } else if (overlapRefresh) {
       ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, ReaderUtils::PageRefresh::Async);
+    } else if (deferredGrayBase) {
+      // Launch the X3 differential grayscale base asynchronously (polling finish)
+      // so CPU grayscale rendering overlaps the ~450 ms base waveform.
+      asyncGrayBasePending = renderer.displayGrayscaleBaseAsync(HalDisplay::FAST_REFRESH);
+      pagesUntilFullRefresh--;
     } else {
       // Use the grayscale-aware base waveform so the first visible pass is
       // closer to the final anti-aliased result instead of flashing darker
@@ -8805,8 +8813,8 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
   bool imageReplayFailed = false;
   if (EpubGrayscale::runTiledGrayscalePass(renderer, *page, fontId, orientedMarginLeft, orientedMarginTop,
                                            foregroundBlack, needsTextGrayscale, needsImageGrayscale,
-                                           grayscaleStripScratch.get(), grayscaleStripScratchSize, overlapRefresh,
-                                           &imageReplayFailed)) {
+                                           grayscaleStripScratch.get(), grayscaleStripScratchSize,
+                                           overlapRefresh || asyncGrayBasePending, &imageReplayFailed)) {
     presentedPageUsesGrayscale = true;
     return true;
   }

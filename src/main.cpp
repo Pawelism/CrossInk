@@ -1443,12 +1443,13 @@ void enterDeepSleep(bool fromTimeout) {
 }
 
 void setupDisplayAndFonts(const bool seamless, const bool loadReaderResources, bool useReaderRenderStack,
-                          const bool builtInUiOnly = false) {
+                          const bool builtInUiOnly = false, const bool skipInitPlaneFill = false) {
 #ifdef SIMULATOR
   (void)seamless;
+  (void)skipInitPlaneFill;
   display.begin();
 #else
-  display.begin(seamless);
+  display.begin(seamless, skipInitPlaneFill);
 #endif
   renderer.begin();
   renderer.setViewableInsets(HalScreenCalibration::load());
@@ -1897,13 +1898,18 @@ void setup() {
                             : isSilentReboot   ? BootResume::Silent
                             : skipSplashOnWake ? BootResume::SplashlessWake
                                                : BootResume::Splash;
+  const bool isX3 = gpio.deviceIsX3();
   bool isUc8279X3 = false;
 #ifndef SIMULATOR
-  isUc8279X3 = gpio.deviceIsX3() && BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3Uc8279;
+  isUc8279X3 = isX3 && BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3Uc8279;
 #endif
-  const bool hasValidSleepFrame = resume == BootResume::SplashlessWake && isUc8279X3 && preflightSleepFrameBuffer();
+  const bool hasValidSleepFrame = resume == BootResume::SplashlessWake && isX3 && preflightSleepFrameBuffer();
   const bool shouldRestoreSleepFrame =
-      resume == BootResume::SplashlessWake && (isUc8279X3 ? hasValidSleepFrame : Storage.exists(SLEEP_FRAME_FILE));
+      resume == BootResume::SplashlessWake && (isX3 ? hasValidSleepFrame : Storage.exists(SLEEP_FRAME_FILE));
+  // On UC8253 X3 Quick Resume wake with a preflight-verified sleep frame,
+  // cleanupGrayscaleWithFrameBuffer() immediately overwrites both DTM2 and DTM1
+  // below, so skip the redundant 104 KB white-fill inside initController().
+  const bool skipInitPlaneFill = resume == BootResume::SplashlessWake && isX3 && !isUc8279X3 && hasValidSleepFrame;
   bool allowFastInitialReaderRefresh = false;
   bool x4WakeCanFastPaint = false;
   bool x3WakeNeedsRefresh = false;
@@ -1911,7 +1917,8 @@ void setup() {
   bool quickResumeFrameVisible = false;
 
   setupDisplayAndFonts(SleepWakePolicy::shouldInitializeSeamlessly(resume, isUc8279X3, hasValidSleepFrame),
-                       resume != BootResume::Network, useReaderRenderStack);
+                       resume != BootResume::Network, useReaderRenderStack, /*builtInUiOnly=*/false,
+                       skipInitPlaneFill);
   logBootHeap("display and font resolver ready");
 
   switch (resume) {
@@ -1950,11 +1957,11 @@ void setup() {
           x4WakeCanFastPaint = true;
         }
 #endif
-      } else if (isUc8279X3 && hasValidSleepFrame) {
+      } else if (isX3 && hasValidSleepFrame) {
         // The frame passed the size preflight but could not be read after display
         // setup. Do one clean, device-specific recovery rather than painting
         // differentially against an invalid controller baseline.
-        LOG_ERR("BOOT", "Quick Resume frame load failed; rebuilding UC8279 X3 display baseline");
+        LOG_ERR("BOOT", "Quick Resume frame load failed; rebuilding X3 display baseline");
         Storage.remove(SLEEP_FRAME_FILE);
         renderer.clearScreen();
         renderer.displayBuffer(HalDisplay::HALF_REFRESH);

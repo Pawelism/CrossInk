@@ -60,24 +60,24 @@ void HalDisplay::startBegin() {
 #endif
 }
 
-void HalDisplay::beginHardware() {
+void HalDisplay::beginHardware(const bool skipInitPlaneFill) {
   HalSpiBus::Lock spiLock;
 #if !defined(SIMULATOR) && !FREEINK_MCU_C3
   freeink::applyXteinkDisplayController();
 #endif
   if (gpio.deviceIsX3()) einkDisplay.setDisplayX3();
-  einkDisplay.begin();
+  einkDisplay.begin(skipInitPlaneFill);
   hardwareReady = true;
 }
 
-void HalDisplay::begin(bool seamless) {
+void HalDisplay::begin(bool seamless, bool skipInitPlaneFill) {
 #ifndef SIMULATOR
   if (beginDone) {
     xSemaphoreTake(beginDone, portMAX_DELAY);
     beginDone = nullptr;
   }
 #endif
-  if (!hardwareReady) beginHardware();
+  if (!hardwareReady) beginHardware(skipInitPlaneFill);
   HalSpiBus::Lock spiLock;
   if (seamless) {
     // Defuse the SDK's X3 _x3InitialFullSyncsRemaining counter (no-op on X4)
@@ -162,7 +162,10 @@ void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
   einkDisplay.displayBufferAsyncNoShadow(convertRefreshMode(mode));
 }
 
-void HalDisplay::waitRefreshComplete() { einkDisplay.waitRefreshComplete(); }
+void HalDisplay::waitRefreshComplete() {
+  HalSpiBus::Lock spiLock;
+  einkDisplay.waitRefreshComplete();
+}
 #if FREEINK_DEVICE_PICCO
 void HalDisplay::powerOffBetweenFrames() { einkDisplay.powerOffBetweenFrames(); }
 #endif

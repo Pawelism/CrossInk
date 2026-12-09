@@ -33,7 +33,7 @@ class HalDisplay {
   // requestResync() and defuses the SDK's X3 _x3InitialFullSyncsRemaining
   // counter; otherwise the first two paints get promoted to FULL
   // (~770ms each on X3).
-  void begin(bool seamless = false);
+  void begin(bool seamless = false, bool skipInitPlaneFill = false);
   // Starts hardware initialization on SDMMC S3 boards; begin() joins it before
   // applying wake policy. SPI boards keep their existing synchronous path.
   void startBegin();
@@ -144,7 +144,7 @@ class HalDisplay {
   uint32_t getBufferSize() const;
 
  private:
-  void beginHardware();
+  void beginHardware(bool skipInitPlaneFill = false);
   bool hardwareReady = false;
 #ifndef SIMULATOR
   StaticSemaphore_t beginDoneStorage{};
