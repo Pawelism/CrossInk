@@ -249,7 +249,11 @@ class EpubReaderActivity final : public Activity {
   uint8_t paceImageRendering = UINT8_MAX;
   int stableTextSpine = -1;
   int stableTextPage = -1;
-  void refreshStableTextProgress();
+  int lastLoadedVisibleOffsetSpine = -1;
+  int lastLoadedVisibleOffsetPage = -1;
+  uint32_t lastLoadedVisibleOffsetSig = 0;
+  std::optional<uint32_t> lastLoadedVisibleOffset;
+  void refreshStableTextProgress(const Section::ReferenceTextInfo* preloadedRefText = nullptr);
   uint32_t sessionReadingSeconds = 0;
   DailyReadingStats::Session dailyReadingSession;
   ReadingSessionDates readingSessionDates;
@@ -451,6 +455,8 @@ class EpubReaderActivity final : public Activity {
   int preparedNextSpineIndex = -1;
   uint16_t preparedNextViewportWidth = 0;
   uint16_t preparedNextViewportHeight = 0;
+  mutable int cachedStatusBarTitleSpine = -1;
+  mutable std::string cachedStatusBarChapterTitle;
 
   bool renderContents(std::unique_ptr<Page> page, int fontId, int orientedMarginTop, int orientedMarginRight,
                       int orientedMarginBottom, int orientedMarginLeft, bool updatePanel);

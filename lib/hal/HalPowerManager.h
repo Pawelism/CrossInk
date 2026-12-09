@@ -51,7 +51,7 @@ class HalPowerManager {
 #else
   static constexpr int LOW_POWER_FREQ = 10;  // MHz
 #endif
-  static constexpr unsigned long IDLE_POWER_SAVING_MS = 1000;  // ms
+  static constexpr unsigned long IDLE_POWER_SAVING_MS = 600;  // ms
   static constexpr unsigned long BATTERY_POLL_MS = 30000;      // ms
 
   void begin();

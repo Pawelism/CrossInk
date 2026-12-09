@@ -150,7 +150,7 @@ constexpr uint8_t READER_SETTINGS_FLAG_DICTIONARY_FONT = 1 << 3;
 constexpr uint8_t READER_SETTINGS_FLAG_SAFE_MODE = 1 << 4;
 constexpr char READER_SETTINGS_FILE_NAME[] = "/reader_settings.bin";
 constexpr unsigned long RENDER_MODE_TOAST_MS = 1500UL;
-constexpr unsigned long MIN_MANUAL_PAGE_TURN_GAP_MS = 200UL;
+constexpr unsigned long MIN_MANUAL_PAGE_TURN_GAP_MS = 80UL;
 // Shared dwell time for the transient bookmark/completed/tilt confirmations.
 constexpr unsigned long TRANSIENT_FEEDBACK_MS = 1000UL;
 constexpr unsigned long IDLE_SD_FONT_PREWARM_DELAY_MS = 400UL;
@@ -1976,10 +1976,12 @@ void EpubReaderActivity::checkpointReadingStatsWhenIdle() {
     statsSaveDelay.defer(millis());
     return;
   }
-  if (epub && readingSessionJournal.revision() != statsCheckpointRevision &&
-      saveReadingSessionCheckpoint(stats, globalStats, sessionReadingSeconds, &readingSessionDates,
-                                   epub->getCachePath())) {
-    statsCheckpointRevision = readingSessionJournal.revision();
+  if (epub && readingSessionJournal.revision() != statsCheckpointRevision) {
+    HalPowerManager::Lock powerLock;
+    if (saveReadingSessionCheckpoint(stats, globalStats, sessionReadingSeconds, &readingSessionDates,
+                                     epub->getCachePath())) {
+      statsCheckpointRevision = readingSessionJournal.revision();
+    }
   }
   if (!DailyReadingStats::checkpointIfDue()) LOG_ERR("DailyStats", "Reading counters checkpoint deferred");
 }
@@ -2092,7 +2094,7 @@ bool EpubReaderActivity::estimateRemainingTimeLeftPages(const bool bookEstimate,
   return remainingPages > 0.0f;
 }
 
-void EpubReaderActivity::refreshStableTextProgress() {
+void EpubReaderActivity::refreshStableTextProgress(const Section::ReferenceTextInfo* const preloadedRefText) {
   hasStableTextPosition = false;
   // Image placeholders insert alt text absent from the reference manifest.
   if (SETTINGS.imageRendering == CrossPointSettings::IMAGES_PLACEHOLDER || !epub || !section || activeFootnotePreview ||
@@ -2101,7 +2103,15 @@ void EpubReaderActivity::refreshStableTextProgress() {
     return;
   }
   uint32_t textLength = 0;
-  const auto offset = section->getReferenceTextOffsetForPage(section->currentPage, textLength);
+  std::optional<uint32_t> offset;
+  if (preloadedRefText) {
+    if (preloadedRefText->valid) {
+      offset = preloadedRefText->offset;
+      textLength = preloadedRefText->textLength;
+    }
+  } else {
+    offset = section->getReferenceTextOffsetForPage(section->currentPage, textLength);
+  }
   hasStableTextPosition = offset && epub->resolveReferenceTextProgress(currentSpineIndex, *offset, textLength,
                                                                        stableTextPosition, stableTextTotal);
   stableTextSpine = currentSpineIndex;
@@ -3312,6 +3322,9 @@ void EpubReaderActivity::suspendNextChapterBuild() {
 void EpubReaderActivity::runBackgroundSectionBuildStep() {
   releaseGrayscaleStripScratch();
   if (!backgroundSectionBuildHasHeap()) return;
+  // On PSRAM-less C3 this runs on the main loop rather than renderIdle(); keep
+  // full CPU clock so layout/XHTML parsing never stalls at 10 MHz.
+  HalPowerManager::Lock powerLock;
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
   if (!section->isBuilding()) {
     const int fontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
@@ -3397,6 +3410,9 @@ void EpubReaderActivity::idlePrewarmNextPage() {
 
   // The scan loads one serialized page and may grow persistent SD-font mini buffers. Keep it
   // behind both free-heap and contiguous-block gates, and run it once per visible page/font.
+  // Hold full CPU clock while loading/decompressing so 10 MHz idle throttling
+  // on ESP32-C3 cannot stall RenderLock and input handling.
+  HalPowerManager::Lock powerLock;
   idlePrewarmSpine = currentSpineIndex;
   idlePrewarmPage = section->currentPage;
   idlePrewarmFontId = renderFontId;
@@ -7755,15 +7771,14 @@ void EpubReaderActivity::render(RenderLock&& lock) {
 
   applyDeferredReposition();
 
-  if (!activeFootnotePreview) {
-    refreshStableTextProgress();
-    refreshBookPageEstimate();
-    refreshChapterGroupEstimate(viewportWidth, viewportHeight);
-  }
-
   renderer.clearScreen(ReaderUtils::readerBackgroundColor());
 
   if (section->pageCount == 0) {
+    if (!activeFootnotePreview) {
+      refreshStableTextProgress();
+      refreshBookPageEstimate();
+      refreshChapterGroupEstimate(viewportWidth, viewportHeight);
+    }
     LOG_DBG("ERS", "No pages to render");
     openingFeedback.finish();
     renderer.drawCenteredText(UI_12_FONT_ID, ReaderUtils::messageCenterY(renderer), tr(STR_EMPTY_CHAPTER),
@@ -7777,6 +7792,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   }
 
   if (section->currentPage < 0 || section->currentPage >= section->pageCount) {
+    if (!activeFootnotePreview) {
+      refreshStableTextProgress();
+      refreshBookPageEstimate();
+      refreshChapterGroupEstimate(viewportWidth, viewportHeight);
+    }
     LOG_DBG("ERS", "Page out of bounds: %d (max %d)", section->currentPage, section->pageCount);
     openingFeedback.finish();
     renderer.drawCenteredText(UI_12_FONT_ID, ReaderUtils::messageCenterY(renderer), tr(STR_OUT_OF_BOUNDS),
@@ -7790,9 +7810,25 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   }
 
   {
-    // Unified page read: the in-progress build's in-RAM table if it has reached the page,
-    // otherwise the on-disk file (finalized section, or a partial from a previous session).
-    auto p = section->loadPage(section->currentPage);
+    // Unified page read: read the page, visible-text offset, and reference-text
+    // offset from the same open section file in one pass.
+    const bool wantRefText = !activeFootnotePreview && SETTINGS.imageRendering != CrossPointSettings::IMAGES_PLACEHOLDER &&
+                             epub && epub->hasStablePageNumbers();
+    Section::ReferenceTextInfo refText{};
+    auto p = section->loadPage(section->currentPage, !activeFootnotePreview ? &refText : nullptr);
+    if (!activeFootnotePreview) {
+      if (refText.visibleValid) {
+        lastLoadedVisibleOffsetSpine = currentSpineIndex;
+        lastLoadedVisibleOffsetPage = section->currentPage;
+        lastLoadedVisibleOffsetSig = section->layoutSignature();
+        lastLoadedVisibleOffset = refText.visibleOffset;
+      } else {
+        lastLoadedVisibleOffset.reset();
+      }
+      refreshStableTextProgress(wantRefText ? &refText : nullptr);
+      refreshBookPageEstimate();
+      refreshChapterGroupEstimate(viewportWidth, viewportHeight);
+    }
     if (!p) {
       if (sectionCacheRepair.isStaging(currentSpineIndex)) {
         LOG_ERR("ERS", "Page read still failed after rebuilding section cache (spine=%d, page=%d)", currentSpineIndex,
@@ -8232,7 +8268,12 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
   // its offsets must never be attached to the reading-origin save.
   if (!activeFootnotePreview && section && spineIndex == currentSpineIndex && currentPage >= 0 &&
       currentPage < section->pageCount) {
-    visibleTextOffset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage));
+    if (lastLoadedVisibleOffset && lastLoadedVisibleOffsetSpine == spineIndex &&
+        lastLoadedVisibleOffsetPage == currentPage && lastLoadedVisibleOffsetSig == section->layoutSignature()) {
+      visibleTextOffset = lastLoadedVisibleOffset;
+    } else {
+      visibleTextOffset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage));
+    }
   }
   if (section && section->isBuilding() && spineIndex == currentSpineIndex) {
     // Free lazy-build cache files before opening progress.bin; X4/SdFat can reject
@@ -9186,7 +9227,7 @@ void EpubReaderActivity::renderStatusBar(const bool onlyChapterCountBars) const 
     referencePageCount = 0;
   }
 
-  std::string chapterTitle;
+  const char* chapterTitlePtr = "";
   char autoTurnLabel[96] = {};
 
   if (automaticPageTurnActive) {
@@ -9204,19 +9245,25 @@ void EpubReaderActivity::renderStatusBar(const bool onlyChapterCountBars) const 
   }
 #else
   if (activeFootnotePreview && uses(ReaderStatusBarItem::TitleChapter)) {
-    chapterTitle = tr(STR_FOOTNOTES);
+    chapterTitlePtr = tr(STR_FOOTNOTES);
   }
 #endif
   else if (uses(ReaderStatusBarItem::TitleChapter)) {
-    chapterTitle = tr(STR_UNNAMED);
-    int titleSpineIndex = currentSpineIndex;
-    int groupLastSpineIndex = currentSpineIndex;
-    epub->resolveChapterGroupRange(currentSpineIndex, titleSpineIndex, groupLastSpineIndex);
-    const int tocIndex = epub->getTocIndexForSpineIndex(titleSpineIndex);
-    if (tocIndex != -1) {
-      const auto tocItem = epub->getTocItem(tocIndex);
-      chapterTitle = tocItem.title;
+    // Cache the resolved chapter title per spine index so renderStatusBar()
+    // (called in both scan and draw passes) avoids repeated SD TOC seeks/reads.
+    if (cachedStatusBarTitleSpine != currentSpineIndex) {
+      cachedStatusBarChapterTitle.clear();
+      int titleSpineIndex = currentSpineIndex;
+      int groupLastSpineIndex = currentSpineIndex;
+      epub->resolveChapterGroupRange(currentSpineIndex, titleSpineIndex, groupLastSpineIndex);
+      const int tocIndex = epub->getTocIndexForSpineIndex(titleSpineIndex);
+      if (tocIndex != -1) {
+        const auto tocItem = epub->getTocItem(tocIndex);
+        cachedStatusBarChapterTitle = tocItem.title;
+      }
+      cachedStatusBarTitleSpine = currentSpineIndex;
     }
+    chapterTitlePtr = cachedStatusBarChapterTitle.empty() ? tr(STR_UNNAMED) : cachedStatusBarChapterTitle.c_str();
   }
 
   const int bookmarkPageCount = estimatedPageCount > 0 ? estimatedPageCount : 1;
@@ -9245,7 +9292,7 @@ void EpubReaderActivity::renderStatusBar(const bool onlyChapterCountBars) const 
 #endif
   }
   content.bookTitle = bookTitle;
-  content.chapterTitle = chapterTitle.c_str();
+  content.chapterTitle = chapterTitlePtr;
   content.timeLeftBook = !activeFootnotePreview && uses(ReaderStatusBarItem::TimeLeftBook) &&
                                  formatTimeLeftLabel(bookTime, sizeof(bookTime), true)
                              ? bookTime

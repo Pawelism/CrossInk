@@ -16,6 +16,8 @@
 #include <PrintSerialization.h>
 #include <Serialization.h>
 
+#include <cstring>
+
 #include "Epub/ReferencePageNavigation.h"
 #include "Epub/css/CssParser.h"
 #include "Epub/image/OptimizerFormat.h"
@@ -2096,18 +2098,60 @@ std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
 // Read a page from the committed file at filePath (finalized section or partial from a
 // previous session). Uses a local handle so it is safe while a build holds the member
 // `file` open on the tmp .bin.
-std::unique_ptr<Page> Section::loadPageAt(const int page) const {
+std::unique_ptr<Page> Section::loadPageAt(const int page, ReferenceTextInfo* const refTextOut) const {
+  if (refTextOut) *refTextOut = {};
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) {
     return nullptr;
   }
   const ScopedCleanup closeFile{[&f] { f.close(); }};
 
-  if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 5)) {
+  // Read the trailing header slice (pageCount + 6 uint32_t LUT offsets = 26 bytes)
+  // in a single seek+read so we have both the page LUT and optional reference-text
+  // LUT offsets without reopening the file.
+  constexpr size_t TAIL_OFFSET = HEADER_SIZE - sizeof(uint32_t) * 6 - sizeof(uint16_t);
+  uint8_t tail[sizeof(uint16_t) + sizeof(uint32_t) * 6];
+  if (!f.seek(TAIL_OFFSET) || f.read(tail, sizeof(tail)) != static_cast<int>(sizeof(tail))) {
     return nullptr;
   }
-  uint32_t lutOffset;
-  if (!serialization::tryReadPod(f, lutOffset) || !f.seek(lutOffset + sizeof(uint32_t) * page)) {
+  uint16_t count = 0;
+  uint32_t lutOffset = 0;
+  uint32_t textLutOffset = 0;
+  memcpy(&count, tail, sizeof(count));
+  memcpy(&lutOffset, tail + sizeof(uint16_t) + sizeof(uint32_t), sizeof(lutOffset));
+  memcpy(&textLutOffset, tail + sizeof(uint16_t) + sizeof(uint32_t) * 5, sizeof(textLutOffset));
+
+  if (refTextOut && page >= 0 && static_cast<uint32_t>(page) < count && textLutOffset >= HEADER_SIZE) {
+    const uint32_t fileSize = f.size();
+    const uint64_t visiblePos = static_cast<uint64_t>(textLutOffset) + static_cast<uint32_t>(page) * sizeof(uint32_t);
+    if (visiblePos + sizeof(uint32_t) <= fileSize && f.seek(visiblePos)) {
+      uint32_t visOffset = 0;
+      if (serialization::tryReadPod(f, visOffset)) {
+        refTextOut->visibleValid = true;
+        refTextOut->visibleOffset = visOffset;
+      }
+    }
+    const uint64_t start = static_cast<uint64_t>(textLutOffset) + static_cast<uint64_t>(count) * sizeof(uint32_t);
+    const uint64_t position = start + static_cast<uint32_t>(page) * sizeof(uint32_t);
+    if (position + sizeof(uint32_t) <= fileSize && f.seek(position)) {
+      uint32_t offset = 0;
+      if (serialization::tryReadPod(f, offset)) {
+        uint32_t textLength = 0;
+        bool ok = true;
+        if (!partial_) {
+          const uint64_t end = start + static_cast<uint64_t>(count) * sizeof(uint32_t);
+          ok = end + sizeof(uint32_t) <= fileSize && f.seek(end) && serialization::tryReadPod(f, textLength);
+        }
+        if (ok) {
+          refTextOut->valid = true;
+          refTextOut->offset = offset;
+          refTextOut->textLength = textLength;
+        }
+      }
+    }
+  }
+
+  if (!f.seek(lutOffset + sizeof(uint32_t) * page)) {
     return nullptr;
   }
   uint32_t pagePos;
@@ -2116,14 +2160,21 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
   }
 
   return Page::deserialize(f);
-  // No f.close() needed -- DESTRUCTOR_CLOSES_FILE=1 handles it at scope exit
 }
 
-std::unique_ptr<Page> Section::loadPage(const int page) {
+std::unique_ptr<Page> Section::loadPage(const int page, ReferenceTextInfo* const refTextOut) {
+  if (refTextOut) *refTextOut = {};
   if (page < 0) {
     return nullptr;
   }
   if (build_ && static_cast<size_t>(page) < build_->pageIndex.size()) {
+    if (refTextOut) {
+      refTextOut->valid = true;
+      refTextOut->offset = build_->pageIndex[static_cast<size_t>(page)].referenceTextOffset;
+      refTextOut->textLength = 0;
+      refTextOut->visibleValid = true;
+      refTextOut->visibleOffset = build_->pageIndex[static_cast<size_t>(page)].visibleTextOffset;
+    }
     return loadPageDuringBuild(page);
   }
   // Not (yet) in the active build: serve from the file on disk -- a finalized section,
@@ -2132,7 +2183,7 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
   if (page >= onDisk) {
     return nullptr;
   }
-  return loadPageAt(page);
+  return loadPageAt(page, refTextOut);
 }
 
 std::unique_ptr<Page> Section::loadPageFromSectionFile() { return loadPage(currentPage); }

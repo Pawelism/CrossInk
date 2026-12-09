@@ -137,7 +137,17 @@ class Section {
   // Builds write here and are swapped over filePath only on commit, so a prior
   // partial/finalized file stays readable while a rebuild is in progress.
   std::string binTmpPath() const { return filePath + ".part"; }
-  std::unique_ptr<Page> loadPageAt(int page) const;
+ public:
+  struct ReferenceTextInfo {
+    bool valid = false;
+    uint32_t offset = 0;
+    uint32_t textLength = 0;
+    bool visibleValid = false;
+    uint32_t visibleOffset = 0;
+  };
+
+ private:
+  std::unique_ptr<Page> loadPageAt(int page, ReferenceTextInfo* refTextOut = nullptr) const;
   std::optional<uint32_t> getTextOffsetForPage(uint16_t page, bool reference, uint32_t* textLength) const;
   // Read a page already laid out by the in-progress build (page < build LUT size), from
   // the partially-written tmp .bin without disturbing the build's write cursor.
@@ -203,7 +213,9 @@ class Section {
 
   // Unified page read: from the active build if it has reached the page, otherwise from
   // the on-disk file (finalized section, or a partial the rebuild hasn't caught up to).
-  std::unique_ptr<Page> loadPage(int page);
+  // When refTextOut is non-null, also populates the page's reference text offset and
+  // section text length from the same open section file (avoiding a second SD open/close).
+  std::unique_ptr<Page> loadPage(int page, ReferenceTextInfo* refTextOut = nullptr);
 
   std::unique_ptr<Page> loadPageFromSectionFile();
 
