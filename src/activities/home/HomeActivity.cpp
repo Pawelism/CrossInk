@@ -554,6 +554,18 @@ void HomeActivity::loadRecentBooks(int maxBooks) {
   }
 }
 
+// Books whose cover-grid thumbnail could not be created this boot; avoids
+// reopening the book and showing the Loading popup on every return to Home.
+static std::vector<std::string> gridCoverFailures;
+
+static bool gridCoverFailed(const std::string& path) {
+  return std::find(gridCoverFailures.begin(), gridCoverFailures.end(), path) != gridCoverFailures.end();
+}
+
+static void recordGridCoverFailure(const std::string& path) {
+  if (!gridCoverFailed(path)) gridCoverFailures.push_back(path);
+}
+
 bool HomeActivity::loadCoverGridThumbnails() {
   recentsLoading = true;
   bool showingLoading = false;
@@ -561,7 +573,9 @@ bool HomeActivity::loadCoverGridThumbnails() {
   Rect popupRect;
   for (size_t i = 0; i < recentBooks.size(); ++i) {
     auto& book = recentBooks[i];
-    if (book.coverState == RecentBook::CoverState::Missing || !Storage.exists(book.path.c_str())) continue;
+    if (book.coverState == RecentBook::CoverState::Missing || gridCoverFailed(book.path) ||
+        !Storage.exists(book.path.c_str()))
+      continue;
     const int width = coverGridUi->thumbWidthFor(i);
     const int height = coverGridUi->thumbHeightFor(i);
     if (book.coverBmpPath.empty()) {
@@ -575,7 +589,10 @@ bool HomeActivity::loadCoverGridThumbnails() {
       pathsChanged = pathsChanged || !book.coverBmpPath.empty();
     }
     const std::string thumbPath = UITheme::getCoverThumbPath(book.coverBmpPath, width, height, false);
-    if (thumbPath.empty()) continue;
+    if (thumbPath.empty()) {
+      recordGridCoverFailure(book.path);
+      continue;
+    }
     FsFile thumbFile;
     if (Storage.exists(thumbPath.c_str()) && Storage.openFileForRead("HOME", thumbPath, thumbFile)) {
       Bitmap thumb(thumbFile);
@@ -590,13 +607,15 @@ bool HomeActivity::loadCoverGridThumbnails() {
     }
     // fillPopupProgress() refreshes the panel itself.
     GUI.fillPopupProgress(renderer, popupRect, static_cast<int>(100 * i / std::max<size_t>(1, recentBooks.size())));
+    bool generated = false;
     if (FsHelpers::hasEpubExtension(book.path)) {
       auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
       if (!epub) {
         LOG_ERR("HOME", "Cannot allocate EPUB for cover grid thumbnail");
         continue;
       }
-      if (!epub->generateThumbBmpFromSource(width, height, &renderer, SETTINGS.getReaderFontId())) {
+      generated = epub->generateThumbBmpFromSource(width, height, &renderer, SETTINGS.getReaderFontId());
+      if (!generated) {
         LOG_ERR("HOME", "Cannot create cover grid thumbnail: %s", book.path.c_str());
       }
     } else if (FsHelpers::hasXtcExtension(book.path)) {
@@ -605,7 +624,10 @@ bool HomeActivity::loadCoverGridThumbnails() {
         LOG_ERR("HOME", "Cannot allocate XTC for cover grid thumbnail");
         continue;
       }
-      if (xtc->load()) xtc->generateThumbBmp(static_cast<uint16_t>(width), static_cast<uint16_t>(height));
+      generated = xtc->load() && xtc->generateThumbBmp(static_cast<uint16_t>(width), static_cast<uint16_t>(height));
+    }
+    if (!generated) {
+      recordGridCoverFailure(book.path);
     }
   }
   recentsLoaded = true;
