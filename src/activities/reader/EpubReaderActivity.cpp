@@ -3388,19 +3388,19 @@ void EpubReaderActivity::pruneNeighborPages(const int spineIndex, const int curr
   }
 }
 
-void EpubReaderActivity::evictNeighborPagesForRender(const int spineIndex, const int currentPage,
+bool EpubReaderActivity::evictNeighborPagesForRender(const int spineIndex, const int currentPage,
                                                      const uint32_t layoutSig, const bool clearAll) {
   if (clearAll) {
     clearNeighborPages();
-    return;
+    return false;
   }
   pruneNeighborPages(spineIndex, currentPage, layoutSig);
-  if (psramHeapAvailable()) return;
+  if (psramHeapAvailable()) return true;
 
   while (true) {
     const auto heap = MemoryBudget::snapshot();
     if (MemoryBudget::hasHeap(heap, NEIGHBOR_CACHE_RENDER_MIN_FREE, NEIGHBOR_CACHE_RENDER_MIN_MAX_ALLOC)) {
-      break;
+      return true;
     }
     int victim = -1;
     for (size_t i = 0; i < cachedNeighborPages.size(); ++i) {
@@ -3418,6 +3418,8 @@ void EpubReaderActivity::evictNeighborPagesForRender(const int spineIndex, const
     if (victim < 0) break;
     cachedNeighborPages[victim] = {};
   }
+  return MemoryBudget::hasHeap(MemoryBudget::snapshot(), NEIGHBOR_CACHE_RENDER_MIN_FREE,
+                               NEIGHBOR_CACHE_RENDER_MIN_MAX_ALLOC);
 }
 
 const Page* EpubReaderActivity::findCachedNeighborPage(const int spineIndex, const int pageNumber) const {
@@ -8034,18 +8036,21 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       sectionCacheRepair.markCommitted(currentSpineIndex);
     }
 
+    // Prune out-of-window neighbor pages and enforce C3 heap headroom before
+    // copying metadata or rendering so EpubGrayscale keeps room for its 52 KiB plane.
+    const bool clearForRender = activeFootnotePreview || section->isBuilding() || p->hasImages();
+    const bool canCachePage =
+        evictNeighborPagesForRender(currentSpineIndex, section->currentPage, section->layoutSignature(), clearForRender);
+
     // Preview pages are transient note windows, not full chapter pages with reusable footnote metadata.
-    // Copy rather than move footnotes so a cached page retains its footnote entries if revisited.
+    // Copy rather than move footnotes only when the page will actually be cached.
     if (activeFootnotePreview) {
       currentPageFootnotes.clear();
-    } else {
+    } else if (canCachePage) {
       currentPageFootnotes = p->footnotes;
+    } else {
+      currentPageFootnotes = std::move(p->footnotes);
     }
-
-    // Prune out-of-window neighbor pages and enforce C3 heap headroom before
-    // rendering so EpubGrayscale always has room for its transient 52 KiB plane.
-    evictNeighborPagesForRender(currentSpineIndex, section->currentPage, section->layoutSignature(),
-                                activeFootnotePreview || p->hasImages());
 
     const int renderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
     if (!renderContents(*p, renderFontId, layout.marginTop, layout.marginRight, layout.marginBottom,
@@ -8062,7 +8067,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       showPendingSyncSaveError();
       return;
     }
-    if (!activeFootnotePreview && !section->isBuilding() && !p->hasImages()) {
+    if (canCachePage) {
       storeCachedNeighborPage(currentSpineIndex, section->currentPage, std::move(p));
     }
     pageBufferStale.store(false, std::memory_order_relaxed);
