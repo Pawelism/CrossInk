@@ -228,6 +228,30 @@ class EpubReaderActivity final : public Activity {
   int idlePrewarmSpine = -1;
   int idlePrewarmPage = -1;
   int idlePrewarmFontId = 0;
+  uint32_t idlePrewarmLayoutSig = 0;
+  // Heap-gated cache of deserialized neighbor pages (prev, current, next) to
+  // eliminate SD reads on ordinary back/forward page flips without starving
+  // the transient 52 KiB async grayscale plane on PSRAM-less C3 hardware.
+  // Accessed exclusively under RenderLock or after Activity::onExit().
+  struct CachedNeighborPage {
+    int spineIndex = -1;
+    int pageNumber = -1;
+    uint32_t layoutSig = 0;
+    uint32_t sectionGen = 0;
+    const Section* sectionPtr = nullptr;
+    std::unique_ptr<Page> page;
+    uint32_t lastUsedSeq = 0;
+  };
+  static constexpr size_t MAX_CACHED_NEIGHBOR_PAGES = 3;
+  std::array<CachedNeighborPage, MAX_CACHED_NEIGHBOR_PAGES> cachedNeighborPages{};
+  uint32_t cachedNeighborPageSeq = 0;
+  uint32_t cachedNeighborSectionGen = 1;
+  void clearNeighborPages();
+  void pruneNeighborPages(int spineIndex, int currentPage, uint32_t layoutSig);
+  void evictNeighborPagesForRender(int spineIndex, int currentPage, uint32_t layoutSig, bool clearAll);
+  const Page* findCachedNeighborPage(int spineIndex, int pageNumber) const;
+  std::unique_ptr<Page> takeCachedNeighborPage(int spineIndex, int pageNumber);
+  void storeCachedNeighborPage(int spineIndex, int pageNumber, std::unique_ptr<Page> page);
   bool paceSampleWarmupPending = true;
   uint32_t sessionStartPaceMillis = 0;
   uint16_t sessionStartPaceSampleCount = 0;
@@ -452,7 +476,7 @@ class EpubReaderActivity final : public Activity {
   uint16_t preparedNextViewportWidth = 0;
   uint16_t preparedNextViewportHeight = 0;
 
-  bool renderContents(std::unique_ptr<Page> page, int fontId, int orientedMarginTop, int orientedMarginRight,
+  bool renderContents(const Page& page, int fontId, int orientedMarginTop, int orientedMarginRight,
                       int orientedMarginBottom, int orientedMarginLeft, bool updatePanel);
   bool ensureGrayscaleStripScratch();
   void releaseGrayscaleStripScratch(bool force = false);
