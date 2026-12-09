@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 
 #include "ReadingStatsUtils.h"
 
@@ -23,6 +24,7 @@ bool save(const Record& record);
 
 class Session {
   Record pending{};
+  std::string pendingBookPath;
   ReadingStatsDateTime intervalStart{};
   int16_t intervalProgress = UNKNOWN_PROGRESS;
   uint8_t intervalOffset = 255;

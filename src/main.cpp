@@ -2606,7 +2606,11 @@ void loop() {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
-    if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
+    const bool buttonHeld = gpio.getHeldTime() > 0 || gpio.getPowerButtonHeldTime() > 0;
+    const bool tiltActive = halTiltSensor.isAvailable() &&
+                            SETTINGS.tiltPageTurn != CrossPointTiltPageTurn::TILT_OFF &&
+                            activityManager.isReaderActivity() && !buttonShortcutController.isQuickLocked();
+    if (!buttonHeld && millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
 #if FREEINK_DEVICE_EEGO_A4
@@ -2614,7 +2618,7 @@ void loop() {
       // capacitive Home tap can start and end inside the normal 50 ms wait.
       waitForInput(16);
 #else
-      waitForInput(50);
+      waitForInput(tiltActive ? 50 : 200);
 #endif
     } else {
       // Short delay to prevent tight loop while still being responsive

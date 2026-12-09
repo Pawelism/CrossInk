@@ -4,6 +4,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #ifndef SIMULATOR
+#include <HalPowerManager.h>
 #include <esp_system.h>
 #else
 #include <random>
@@ -70,6 +71,19 @@ bool save(const Record& record) {
 
 bool Session::checkpoint() {
   if (pending.seconds < 10 || pending.seconds == checkpointSeconds) return true;
+#ifndef SIMULATOR
+  // Keep CPU at full speed during EPUB MD5 hashing and SD checkpoint writes
+  // so idle 10 MHz throttling on ESP32-C3 cannot turn a checkpoint into a stall.
+  HalPowerManager::Lock powerLock;
+#endif
+  if (pending.document[0] == '\0') {
+    const std::string document = BookSyncFile::documentId(pendingBookPath.c_str());
+    if (!hexId(document.c_str())) {
+      LOG_ERR("SessionStats", "Cannot identify session book");
+      return false;
+    }
+    memcpy(pending.document, document.c_str(), 33);
+  }
   if (!save(pending)) {
     LOG_ERR("SessionStats", "Cannot save reading session; retaining for retry");
     return false;
@@ -86,6 +100,7 @@ bool Session::checkpointIfDue() {
 bool Session::flush() {
   if (!checkpoint()) return false;
   pending = {};
+  pendingBookPath.clear();
   checkpointSeconds = 0;
   return true;
 }
@@ -103,12 +118,14 @@ bool Session::accept(const char* bookPath, const ReadingStatsDateTime& end, cons
     if (!flush()) return false;
   }
   if (!pending.seconds) {
-    const std::string document = BookSyncFile::documentId(bookPath);
-    if (!hexId(document.c_str())) {
+    if (!bookPath || !bookPath[0]) {
       LOG_ERR("SessionStats", "Cannot identify session book");
       return false;
     }
-    memcpy(pending.document, document.c_str(), 33);
+    // Defer the SD EPUB MD5 hash (BookSyncFile::documentId) until checkpoint()
+    // so the first page turn of a reading session stays off the critical path.
+    pendingBookPath = bookPath;
+    pending.document[0] = '\0';
     for (size_t i = 0; i < 4; ++i) snprintf(pending.id + i * 8, 9, "%08lx", static_cast<unsigned long>(randomWord()));
     pending.startedAt = utcStart;
     pending.startProgressPermille = intervalProgress;
