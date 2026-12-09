@@ -265,30 +265,43 @@ uint16_t EpdFontFamily::getSpaceAdvanceX(const uint32_t cp, const Style style) c
   return syntheticGlyph::spaceAdvanceX(cp, em, space, figure, punctuation);
 }
 
-uint32_t EpdFontFamily::getFallbackCodepoint(EpdGlyph& decoded, const uint32_t cp, const Style style,
-                                             const EpdGlyph** glyph) const {
+uint32_t EpdFontFamily::getFallbackGlyphData(EpdGlyph& decoded, const uint32_t cp, const Style style,
+                                             GlyphData* glyphData) const {
   if (syntheticGlyph::isSpaceFallback(cp)) {
-    if (glyph) *glyph = findGlyphData(decoded, cp, style).glyph;
+    if (glyphData) *glyphData = findGlyphData(decoded, cp, style);
     return cp;
   }
-  const auto* matching = findGlyphData(decoded, cp, style).glyph;
-  if (matching) {
-    if (glyph) *glyph = matching;
+  GlyphData matching = findGlyphData(decoded, cp, style);
+  if (matching.glyph) {
+    if (glyphData) *glyphData = matching;
     return cp;
   }
   const uint32_t aliasCp = syntheticGlyph::aliasCodepoint(cp);
   if (aliasCp != cp) {
-    matching = findGlyphData(decoded, aliasCp, style).glyph;
-    if (matching) {
-      if (glyph) *glyph = matching;
+    matching = findGlyphData(decoded, aliasCp, style);
+    if (matching.glyph) {
+      if (glyphData) *glyphData = matching;
       return aliasCp;
     }
   } else if (syntheticGlyph::isSolid(cp) || syntheticGlyph::isGreekFallback(cp)) {
-    if (glyph) *glyph = nullptr;
+    if (glyphData) *glyphData = {nullptr, nullptr};
     return cp;
   }
-  if (glyph) *glyph = cp == REPLACEMENT_GLYPH ? nullptr : findGlyphData(decoded, REPLACEMENT_GLYPH, style).glyph;
+  if (glyphData) {
+    *glyphData = cp == REPLACEMENT_GLYPH ? GlyphData{nullptr, nullptr} : findGlyphData(decoded, REPLACEMENT_GLYPH, style);
+  }
   return REPLACEMENT_GLYPH;
+}
+
+uint32_t EpdFontFamily::getFallbackCodepoint(EpdGlyph& decoded, const uint32_t cp, const Style style,
+                                             const EpdGlyph** glyph) const {
+  if (!glyph) {
+    return getFallbackGlyphData(decoded, cp, style, nullptr);
+  }
+  GlyphData data{nullptr, nullptr};
+  const uint32_t resolved = getFallbackGlyphData(decoded, cp, style, &data);
+  *glyph = data.glyph;
+  return resolved;
 }
 
 bool EpdFontFamily::hasCodepoint(const uint32_t cp, const Style style) const {

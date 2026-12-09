@@ -62,8 +62,10 @@ class EpdFontFamily {
   }
   // Blank spacing metrics, without replacement-glyph lookup or bitmap allocation.
   uint16_t getSpaceAdvanceX(uint32_t cp, Style style = REGULAR) const;
-  // If requested, return glyph metrics for the resolved codepoint as well.
-  // Use the result before another lookup, which may replace an on-demand slot.
+  // If requested, return glyph metrics (and owning fontData) for the resolved
+  // codepoint as well. Use the result before another lookup, which may replace
+  // an on-demand slot.
+  uint32_t getFallbackGlyphData(EpdGlyph& decoded, uint32_t cp, Style style, GlyphData* glyphData) const;
   uint32_t getFallbackCodepoint(EpdGlyph& decoded, uint32_t cp, Style style, const EpdGlyph** glyph) const;
   uint32_t getFallbackCodepoint(uint32_t cp, Style style = REGULAR) const {
     EpdGlyph decoded;

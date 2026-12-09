@@ -942,15 +942,12 @@ static void renderCharSmallCaps(const GfxRenderer& renderer, GfxRenderer::Render
 }
 
 template <TextRotation rotation = TextRotation::None>
-static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
-                           const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
-                           const bool pixelState, const EpdFontFamily::Style style) {
-  EpdGlyph decoded;
-  const auto glyphData = fontFamily.getGlyphData(decoded, cp, style);
+static void renderCharGlyphData(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
+                                const EpdFontFamily::GlyphData& glyphData, int cursorX, int cursorY,
+                                const bool pixelState) {
   const EpdGlyph* glyph = glyphData.glyph;
   const EpdFontData* fontData = glyphData.fontData;
   if (!glyph || !fontData) {
-    LOG_ERR("GFX", "No glyph for codepoint %d", cp);
     return;
   }
 
@@ -990,6 +987,19 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
     frame = {cursorX + left, cursorY - top, 1, 0, 0, 1};
   }
   renderer.drawGlyphBitmap(bitmap, width, height, frame, is2Bit, renderMode, pixelState);
+}
+
+template <TextRotation rotation = TextRotation::None>
+static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
+                           const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
+                           const bool pixelState, const EpdFontFamily::Style style) {
+  EpdGlyph decoded;
+  const auto glyphData = fontFamily.getGlyphData(decoded, cp, style);
+  if (!glyphData.glyph || !glyphData.fontData) {
+    LOG_ERR("GFX", "No glyph for codepoint %d", cp);
+    return;
+  }
+  renderCharGlyphData<rotation>(renderer, renderMode, glyphData, cursorX, cursorY, pixelState);
 }
 
 #if !CROSSINK_SCALABLE_FONTS
@@ -1451,7 +1461,6 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
 
   const auto size = bitmapTextSize(fontId);
   const int resolvedFontId = size.sourceId;
-  const int yPos = y + getFontAscenderSize(resolvedFontId);
   int lastBaseX = x;
   int lastBaseLeft = 0;
   int lastBaseWidth = 0;
@@ -1473,16 +1482,18 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
     return;
   }
   const auto& font = fontIt->second;
+  const int yPos = y + font.getData(EpdFontFamily::REGULAR)->ascender;
   const auto scaledX = [size, x](int sourceX) { return x + size.scale(sourceX - x); };
   const auto scaledY = [size, y](int sourceY) { return y + size.scale(sourceY - y); };
   const auto includeInk = [&](int top, int height) {
     const int scaledTop = scaledY(top);
     bounds->include(scaledTop, scaledY(top + height) - scaledTop);
   };
-  const auto drawGlyph = [&](uint32_t cp, int cursorX, int baseline, bool supSub, bool smallCaps = false) {
+  const auto drawGlyph = [&](uint32_t cp, const EpdFontFamily::GlyphData& preloaded, int cursorX, int baseline,
+                             bool supSub, bool smallCaps = false) {
 #if !CROSSINK_SCALABLE_FONTS
     if (size.enlarged()) {
-      const auto data = font.getGlyphData(decoded, cp, style);
+      const auto data = preloaded.glyph ? preloaded : font.getGlyphData(decoded, cp, style);
       if (!data.glyph || !data.glyph->width || !data.glyph->height) return;
       const auto bearing = [supSub, smallCaps](int value) {
         return supSub ? value / 2 : smallCaps ? scaleSmallCapsMetric(value) : value;
@@ -1503,6 +1514,8 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
       renderCharScaled(*this, renderMode, font, cp, cursorX, baseline, black, style);
     else if (smallCaps)
       renderCharSmallCaps(*this, renderMode, font, cp, cursorX, baseline, black, style);
+    else if (preloaded.glyph && preloaded.fontData)
+      renderCharGlyphData<TextRotation::None>(*this, renderMode, preloaded, cursorX, baseline, black);
     else
       renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, cursorX, baseline, black, style);
   };
@@ -1529,14 +1542,15 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
       const bool scaled = (style & (EpdFontFamily::SUP | EpdFontFamily::SUB)) != 0;
       const int gx = lastBaseX + (scaled ? position.dx / 2 : position.dx);
       const int gy = yPos + (scaled ? position.dy / 2 : position.dy);
-      const auto* glyph = font.getGlyph(decoded, cp, style);
+      const auto shapedData = font.getGlyphData(decoded, cp, style);
+      const auto* glyph = shapedData.glyph;
       const int advance = position.advanceOr(glyph ? glyph->advanceX : 0);
       prevAdvanceFP = scaled ? halfAdvanceFP(advance) : advance;
       if (glyph && glyph->width && glyph->height) {
         if (bounds)
           includeInk(gy - (scaled ? glyph->top / 2 : glyph->top), scaled ? (glyph->height + 1) / 2 : glyph->height);
         else
-          drawGlyph(cp, gx, gy, scaled);
+          drawGlyph(cp, shapedData, gx, gy, scaled);
       }
       position.reset();
       prevScaledSmallCap = false;
@@ -1546,7 +1560,8 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
     if (utf8IsVariationSelector(cp)) continue;
 
     if (utf8IsCombiningMark(cp) || BidiUtils::isTransparentMark(cp)) {
-      const EpdGlyph* combiningGlyph = font.getGlyph(decoded, cp, style);
+      const auto combiningData = font.getGlyphData(decoded, cp, style);
+      const EpdGlyph* combiningGlyph = combiningData.glyph;
       if (!combiningGlyph) continue;
       const auto anchor = combiningMark::anchorFor(cp);
       const int raiseBy =
@@ -1556,7 +1571,7 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
       if (bounds) {
         if (combiningGlyph->width) includeInk(yPos - raiseBy - combiningGlyph->top, combiningGlyph->height);
       } else
-        drawGlyph(cp, combiningX, yPos - raiseBy, false);
+        drawGlyph(cp, combiningData, combiningX, yPos - raiseBy, false);
       continue;
     }
 
@@ -1566,8 +1581,6 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
     } else if (characterSpacing == 0) {
       cp = font.applyLigatures(cp, textCursor, style);
     }
-    // A vertical-only measurement can consume the resolved metrics directly.
-    // Do not carry an on-demand glyph pointer across the drawing path's kerning or raster lookups.
     // After ligature substitution, ordinary letters have the same vertical ink in
     // every word. Combining marks still need the preceding base glyph's original top.
     LetterInk* letter = letters && cp >= 32 && cp <= 126 ? &letters[cp - 32] : nullptr;
@@ -1579,15 +1592,14 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
     }
     const uint32_t originalCp = cp;
     const auto failures = letter ? EpdFont::glyphLookupFailureCount() : 0;
-    const EpdGlyph* measuredGlyph = nullptr;
-    cp = font.getFallbackCodepoint(decoded, cp, style, bounds ? &measuredGlyph : nullptr);
-    if (letter && measuredGlyph && cp == originalCp && measuredGlyph->top >= -127 && measuredGlyph->top <= 127 &&
-        failures == EpdFont::glyphLookupFailureCount()) {
-      letter->encodedTop = static_cast<uint8_t>(measuredGlyph->top + 128);
-      letter->height = measuredGlyph->width ? measuredGlyph->height : 0;
+    EpdFontFamily::GlyphData resolvedData{nullptr, nullptr};
+    cp = font.getFallbackGlyphData(decoded, cp, style, &resolvedData);
+    if (letter && resolvedData.glyph && cp == originalCp && resolvedData.glyph->top >= -127 &&
+        resolvedData.glyph->top <= 127 && failures == EpdFont::glyphLookupFailureCount()) {
+      letter->encodedTop = static_cast<uint8_t>(resolvedData.glyph->top + 128);
+      letter->height = resolvedData.glyph->width ? resolvedData.glyph->height : 0;
     }
-    const bool hasRealGlyph =
-        bounds ? measuredGlyph != nullptr : font.findGlyphData(decoded, cp, style).glyph != nullptr;
+    const bool hasRealGlyph = resolvedData.glyph != nullptr;
 
     // Differential rounding: snap (previous advance + current kern) as one unit so
     // identical character pairs always produce the same pixel step regardless of
@@ -1664,7 +1676,15 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
       continue;
     }
 
-    const EpdGlyph* glyph = bounds ? measuredGlyph : font.getGlyph(decoded, cp, style);
+#if CROSSINK_SCALABLE_FONTS
+    // Dynamic scalable fonts can recycle glyph slots across kerning lookups;
+    // refresh resolvedData only for those faces while static/SD bitmap fonts
+    // reuse the single lookup from getFallbackGlyphData().
+    if (!bounds && resolvedData.fontData && resolvedData.fontData->dynamicGlyphHandler) {
+      resolvedData = font.getGlyphData(decoded, cp, style);
+    }
+#endif
+    const EpdGlyph* glyph = resolvedData.glyph;
 
     if (!glyph) {
       // Advance was already flushed into lastBaseX above; clear base metrics so the
@@ -1699,7 +1719,7 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
       includeInk(yPos - top, height);
     } else {
       // yPos already carries the vertical offset applied by TextBlock::render().
-      drawGlyph(cp, lastBaseX, yPos, isSupSub, scaledSmallCap);
+      drawGlyph(cp, resolvedData, lastBaseX, yPos, isSupSub, scaledSmallCap);
     }
     prevCp = cp;
     prevScaledSmallCap = scaledSmallCap;
