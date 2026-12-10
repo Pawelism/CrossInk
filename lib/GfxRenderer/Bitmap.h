@@ -87,9 +87,15 @@ class Bitmap {
   uint16_t getBpp() const { return bpp; }
 
  private:
+  static constexpr size_t ROW_WINDOW_BYTES = 2048;
   static uint16_t readLE16(HalFile& f);
   static uint32_t readLE32(HalFile& f);
   uint8_t pixelLuminance(const uint8_t* row, int x) const;
+  bool readBufferedRow(uint8_t* rowBuffer) const;
+  void resetRowWindow() const {
+    rowWindowPos = 0;
+    rowWindowValid = 0;
+  }
   BmpReaderError readAveragedRow(uint8_t* rowBuffer) const;
 
   HalFile& file;
@@ -107,6 +113,13 @@ class Bitmap {
   int outputHeight = 0;
   std::unique_ptr<uint32_t[]> resampleSums;
   uint8_t paletteLum[256] = {};
+
+  // Batched sequential row read window (allocated lazily on first readNextRow).
+  mutable std::unique_ptr<uint8_t[]> rowWindow;
+  mutable size_t rowWindowSize = 0;
+  mutable size_t rowWindowPos = 0;
+  mutable size_t rowWindowValid = 0;
+  mutable bool rowWindowAttempted = false;
 
   // Dithering state (mutable for const methods)
   mutable int16_t* errorCurRow = nullptr;

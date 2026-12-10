@@ -88,6 +88,7 @@ const char* Bitmap::errorToString(BmpReaderError err) {
 }
 
 BmpReaderError Bitmap::parseHeaders() {
+  resetRowWindow();
   if (!file) return BmpReaderError::FileInvalid;
   if (!file.seek(0)) return BmpReaderError::SeekStartFailed;
 
@@ -151,13 +152,20 @@ BmpReaderError Bitmap::parseHeaders() {
     if (!file.seek(14 + biSize)) {
       return BmpReaderError::SeekPixelDataFailed;
     }
-    for (uint32_t i = 0; i < colorsUsed; i++) {
-      uint8_t rgb[4];
-      if (file.read(rgb, 4) != 4) {  // Read B, G, R, Reserved in one go
-        LOG_ERR("BMP", "Incomplete palette entry %u", static_cast<unsigned>(i));
+    uint8_t paletteChunk[64 * 4];
+    uint32_t loaded = 0;
+    while (loaded < colorsUsed) {
+      const uint32_t batch = std::min<uint32_t>(colorsUsed - loaded, 64u);
+      const size_t wantBytes = static_cast<size_t>(batch) * 4u;
+      if (file.read(paletteChunk, wantBytes) != static_cast<int>(wantBytes)) {
+        LOG_ERR("BMP", "Incomplete palette entry %u", static_cast<unsigned>(loaded));
         return BmpReaderError::FileInvalid;
       }
-      paletteLum[i] = (77u * rgb[2] + 150u * rgb[1] + 29u * rgb[0]) >> 8;
+      for (uint32_t j = 0; j < batch; ++j) {
+        const uint8_t* rgb = paletteChunk + j * 4u;
+        paletteLum[loaded + j] = (77u * rgb[2] + 150u * rgb[1] + 29u * rgb[0]) >> 8;
+      }
+      loaded += batch;
     }
   }
 
@@ -303,6 +311,41 @@ BmpReaderError Bitmap::readAveragedRow(uint8_t* rowBuffer) const {
   return BmpReaderError::Ok;
 }
 
+bool Bitmap::readBufferedRow(uint8_t* rowBuffer) const {
+  if (rowBytes <= 0) return false;
+  const size_t need = static_cast<size_t>(rowBytes);
+  if (need > ROW_WINDOW_BYTES) {
+    return file.read(rowBuffer, rowBytes) == rowBytes;
+  }
+  if (!rowWindowAttempted) {
+    rowWindowAttempted = true;
+    rowWindow = makeUniqueNoThrow<uint8_t[]>(ROW_WINDOW_BYTES);
+    rowWindowSize = rowWindow ? ROW_WINDOW_BYTES : 0;
+  }
+  if (!rowWindow) {
+    return file.read(rowBuffer, rowBytes) == rowBytes;
+  }
+  if (rowWindowValid - rowWindowPos < need) {
+    const size_t remaining = rowWindowValid - rowWindowPos;
+    if (remaining > 0 && rowWindowPos > 0) {
+      memmove(rowWindow.get(), rowWindow.get() + rowWindowPos, remaining);
+    }
+    rowWindowPos = 0;
+    rowWindowValid = remaining;
+    const size_t freeSpace = rowWindowSize - remaining;
+    if (freeSpace > 0) {
+      const int n = file.read(rowWindow.get() + remaining, freeSpace);
+      if (n > 0) {
+        rowWindowValid += static_cast<size_t>(n);
+      }
+    }
+    if (rowWindowValid < need) return false;
+  }
+  memcpy(rowBuffer, rowWindow.get() + rowWindowPos, need);
+  rowWindowPos += need;
+  return true;
+}
+
 // packed 2bpp output, 0 = black, 1 = dark gray, 2 = light gray, 3 = white
 BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
   // Note: rowBuffer should be pre-allocated by the caller to size 'rowBytes'
@@ -312,7 +355,7 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
     const auto result = readAveragedRow(rowBuffer);
     if (result != BmpReaderError::Ok) return result;
   } else {
-    if (file.read(rowBuffer, rowBytes) != rowBytes) return BmpReaderError::ShortReadRow;
+    if (!readBufferedRow(rowBuffer)) return BmpReaderError::ShortReadRow;
     ++sourceRowsRead;
   }
 
@@ -388,6 +431,7 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
 
 BmpReaderError Bitmap::readRowGray(const int y, uint8_t* gray, uint8_t* rowBuffer) const {
   if (y < 0 || y >= height) return BmpReaderError::BadDimensions;
+  resetRowWindow();
   const uint32_t fileRow = topDown ? y : height - 1 - y;
   if (!file.seek(bfOffBits + fileRow * rowBytes)) return BmpReaderError::SeekPixelDataFailed;
   if (file.read(rowBuffer, rowBytes) != rowBytes) return BmpReaderError::ShortReadRow;
@@ -396,6 +440,7 @@ BmpReaderError Bitmap::readRowGray(const int y, uint8_t* gray, uint8_t* rowBuffe
 }
 
 BmpReaderError Bitmap::rewindToData() const {
+  resetRowWindow();
   if (!file.seek(bfOffBits)) {
     return BmpReaderError::SeekPixelDataFailed;
   }

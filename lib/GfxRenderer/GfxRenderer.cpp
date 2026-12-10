@@ -2405,6 +2405,55 @@ void GfxRenderer::drawLegacyIcon(const uint8_t bitmap[], const int x, const int 
   }
 }
 
+namespace {
+void blitBwBitmapRowPortrait(uint8_t* frameBuffer, const uint16_t panelWidth, const uint16_t panelHeight,
+                             const uint16_t panelWidthBytes, const int screenY, const int startScreenX,
+                             const int bmpXStart, const int bmpXEnd, const uint8_t* outputRow) {
+  if (screenY < 0 || screenY >= panelWidth || bmpXStart >= bmpXEnd) return;
+  int bx = bmpXStart;
+  int sx = startScreenX;
+  if (sx < 0) {
+    bx -= sx;
+    sx = 0;
+  }
+  if (sx >= panelHeight || bx >= bmpXEnd) return;
+  const int count = std::min(bmpXEnd - bx, panelHeight - sx);
+  const int endBx = bx + count;
+  const uint8_t clearMask = static_cast<uint8_t>(~(0x80u >> (screenY & 7)));
+  const int32_t stride = static_cast<int32_t>(panelWidthBytes);
+  int32_t byteOffset = static_cast<int32_t>(panelHeight - 1 - sx) * stride + (screenY >> 3);
+
+  while (bx < endBx && (bx & 3) != 0) {
+    const uint8_t val = (outputRow[bx >> 2] >> (6 - ((bx & 3) << 1))) & 0x3u;
+    if (val < 3) frameBuffer[byteOffset] &= clearMask;
+    byteOffset -= stride;
+    ++bx;
+  }
+  while (bx + 4 <= endBx) {
+    const uint8_t packed = outputRow[bx >> 2];
+    if (packed != 0xFFu) {
+      if ((packed & 0xC0u) != 0xC0u) frameBuffer[byteOffset] &= clearMask;
+      byteOffset -= stride;
+      if ((packed & 0x30u) != 0x30u) frameBuffer[byteOffset] &= clearMask;
+      byteOffset -= stride;
+      if ((packed & 0x0Cu) != 0x0Cu) frameBuffer[byteOffset] &= clearMask;
+      byteOffset -= stride;
+      if ((packed & 0x03u) != 0x03u) frameBuffer[byteOffset] &= clearMask;
+      byteOffset -= stride;
+    } else {
+      byteOffset -= stride * 4;
+    }
+    bx += 4;
+  }
+  while (bx < endBx) {
+    const uint8_t val = (outputRow[bx >> 2] >> (6 - ((bx & 3) << 1))) & 0x3u;
+    if (val < 3) frameBuffer[byteOffset] &= clearMask;
+    byteOffset -= stride;
+    ++bx;
+  }
+}
+}  // namespace
+
 bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, const int maxWidth, const int maxHeight,
                              const float cropX, const float cropY, const bool monochromeMask) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return false;
@@ -2451,6 +2500,9 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
   auto* outputRow = bitmapScratchOutputRow_;
   auto* rowBytes = bitmapScratchRowBytes_;
 
+  const bool fastPortraitBw = !isScaled && orientation == Portrait && (monochromeMask || renderMode == BW) &&
+                              !textClipActive_ && !_stripActive && !grayPairMsb_ && frameBuffer != nullptr;
+
   for (int bmpY = 0; bmpY < (bitmap.getHeight() - cropPixY); bmpY++) {
     // The BMP's (0, 0) is the bottom-left corner (if the height is positive, top-left if negative).
     // Screen's (0, 0) is the top-left corner.
@@ -2471,6 +2523,12 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
 
     if (bmpY < cropPixY) {
       // Skip the row if it's outside the crop area
+      continue;
+    }
+
+    if (fastPortraitBw) {
+      blitBwBitmapRowPortrait(frameBuffer, panelWidth, panelHeight, panelWidthBytes, screenY, x, cropPixX,
+                              bitmap.getWidth() - cropPixX, outputRow);
       continue;
     }
 
@@ -2532,6 +2590,9 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
   auto* outputRow = bitmapScratchOutputRow_;
   auto* rowBytes = bitmapScratchRowBytes_;
 
+  const bool fastPortraitBw =
+      !isScaled && orientation == Portrait && !textClipActive_ && !_stripActive && !grayPairMsb_ && frameBuffer != nullptr;
+
   for (int bmpY = 0; bmpY < bitmap.getHeight(); bmpY++) {
     // Read rows sequentially using readNextRow
     if (bitmap.readNextRow(outputRow, rowBytes) != BmpReaderError::Ok) {
@@ -2546,6 +2607,12 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
       continue;  // Continue reading to keep row counter in sync
     }
     if (screenY < 0) {
+      continue;
+    }
+
+    if (fastPortraitBw) {
+      blitBwBitmapRowPortrait(frameBuffer, panelWidth, panelHeight, panelWidthBytes, screenY, x, 0, bitmap.getWidth(),
+                              outputRow);
       continue;
     }
 
