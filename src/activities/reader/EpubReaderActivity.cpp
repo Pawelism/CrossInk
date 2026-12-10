@@ -2066,7 +2066,11 @@ void EpubReaderActivity::flushDeferredReadingStats(const bool allowCheckpoint) {
     LOG_ERR("DailyStats", "Cannot record accepted reading interval");
   }
   const unsigned long duration = millis() - startedAt;
-  if (duration >= 20) LOG_DBG("SessionStats", "Reading stats storage took %lu ms", duration);
+  if (duration >= 1500) {
+    LOG_INF("SLOW", "flushStats allow=%d dt=%lums", allowCheckpoint ? 1 : 0, duration);
+  } else if (duration >= 20) {
+    LOG_DBG("SessionStats", "Reading stats storage took %lu ms", duration);
+  }
 }
 
 void EpubReaderActivity::recordForwardPagePaceSample(uint32_t seconds, const char* source) {
@@ -3464,6 +3468,13 @@ void EpubReaderActivity::suspendNextChapterBuild() {
 
 // Called with RenderLock held. Yield to foreground rendering between steps.
 bool EpubReaderActivity::runBackgroundSectionBuildStep() {
+  struct SlowWatch {
+    unsigned long start = millis();
+    ~SlowWatch() {
+      const unsigned long dt = millis() - start;
+      if (dt >= 1500) LOG_INF("SLOW", "bgBuildStep dt=%lums", dt);
+    }
+  } slowWatch;
   clearNeighborPages();
   releaseGrayscaleStripScratch();
   if (!backgroundSectionBuildHasHeap()) return false;
@@ -3720,6 +3731,15 @@ void EpubReaderActivity::idlePrewarmNextPage() {
   // Hold full CPU clock while loading/decompressing so 10 MHz idle throttling
   // on ESP32-C3 cannot stall RenderLock and input handling.
   HalPowerManager::Lock powerLock;
+  struct SlowWatch {
+    int spine;
+    int next;
+    unsigned long start = millis();
+    ~SlowWatch() {
+      const unsigned long dt = millis() - start;
+      if (dt >= 1500) LOG_INF("SLOW", "idlePrewarm sp=%d next=%d dt=%lums", spine, next, dt);
+    }
+  } slowWatch{currentSpineIndex, nextPage};
   idlePrewarmSpine = currentSpineIndex;
   idlePrewarmPage = section->currentPage;
   idlePrewarmFontId = renderFontId;
@@ -3995,7 +4015,7 @@ void EpubReaderActivity::loop() {
   }
   if (mappedInput.hasPendingActivity() || RenderLock::peek()) statsSaveDelay.defer(millis());
   pluginEvents.pollWhenIdle(getCurrentBookPath());
-  if (!RenderLock::peek() && !mappedInput.hasPendingActivity()) flushPendingSyncMark();
+  // Defer sync_pending.bin writes to onExit() / checkpointBeforeRestart() so active reading stays SD-write-free.
   if (keptOffer && !keptOfferShown && offerKeptPosition()) return;
   if (!hyphenationPackChecked && checkHyphenationPack()) return;
   syncStatsTrackingState();
@@ -4475,7 +4495,8 @@ void EpubReaderActivity::loop() {
     if (drainPendingManualPageTurn()) {
       return;
     }
-    checkpointReadingStatsWhenIdle();
+    // Defer periodic reading-stats SD checkpoints to sleep / Back-to-Home / restart
+    // (onExit() & checkpointBeforeRestart() flush all buffered stats/sessions cleanly).
     idlePrewarmNextPage();
     return;
   }
@@ -7329,6 +7350,33 @@ void EpubReaderActivity::pageTurn(RenderLock& lock, bool isForwardTurn, const ch
 
 // TODO: Failure handling
 void EpubReaderActivity::render(RenderLock&& lock) {
+  struct RenderSlowWatch {
+    unsigned long startMs = millis();
+    unsigned long sectMs = 0;
+    unsigned long loadMs = 0;
+    unsigned long contMs = 0;
+    unsigned long statsMs = 0;
+    unsigned long saveMs = 0;
+    unsigned long sidxMs = 0;
+    int spine = -1;
+    int page = -1;
+    uint16_t pageCount = 0;
+    int refBefore = 0;
+    bool hit = false;
+    ~RenderSlowWatch() {
+      const unsigned long tot = millis() - startMs;
+      // Stay completely silent on normal turns and normal ~3.1 s HALF_REFRESH
+      // cleanups; report only unexpected stalls (>= 1.5 s normal / >= 4.5 s HALF_REFRESH).
+      const unsigned long threshold = (refBefore <= 1 || sectMs > 0) ? 4500UL : 1500UL;
+      if (tot >= threshold) {
+        LOG_INF("SLOW", "render sp=%d pg=%d/%u hit=%d ref=%d tot=%lu sect=%lu load=%lu cont=%lu stats=%lu save=%lu sidx=%lu",
+                spine, page, static_cast<unsigned>(pageCount), hit ? 1 : 0, refBefore, tot, sectMs, loadMs, contMs,
+                statsMs, saveMs, sidxMs);
+      }
+    }
+  } slowWatch;
+  slowWatch.spine = currentSpineIndex;
+  slowWatch.refBefore = pagesUntilFullRefresh;
   suspendNextChapterBuild();
   lastPresentedPage = -1;
 #if CROSSINK_APP_CAP_TOUCH
@@ -7514,6 +7562,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
 
   bool resumeUsingMatchingCache = false;
   if (!section) {
+    struct SectWatch {
+      unsigned long start;
+      unsigned long& out;
+      ~SectWatch() { out = millis() - start; }
+    } sectWatch{millis(), slowWatch.sectMs};
     if (!activeFootnotePreview && pendingFootnotePreviewAnchor.empty())
       syncPageReadingPaceLayout(viewportWidth, viewportHeight);
     preparedNextSpineIndex = -1;
@@ -8215,14 +8268,19 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   {
     readingSpeedPageWords = {};
     // Unified page read: try the RAM neighbor cache first (0 SD I/O on cached
-    // prev/next flips), otherwise read the page, visible-text offset, and
+    // prev/next flips), otherwise read page, visible-text offset, and
     // reference-text offset from the same open section file.
     const bool wantRefText = !activeFootnotePreview && SETTINGS.imageRendering != CrossPointSettings::IMAGES_PLACEHOLDER &&
                              epub && epub->hasStablePageNumbers();
+    slowWatch.spine = currentSpineIndex;
+    slowWatch.page = section->currentPage;
+    slowWatch.pageCount = section->pageCount;
+    const unsigned long loadStartMs = millis();
     Section::ReferenceTextInfo refText{};
     std::unique_ptr<Page> p;
     if (!activeFootnotePreview && !section->isBuilding()) {
       p = takeCachedNeighborPage(currentSpineIndex, section->currentPage, &refText);
+      if (p) slowWatch.hit = true;
     }
     if (!p) {
       // Free any out-of-window neighbor pages before deserializing from SD.
@@ -8239,6 +8297,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
         }
       }
     }
+    slowWatch.loadMs = millis() - loadStartMs;
     if (!activeFootnotePreview) {
       if (refText.visibleValid) {
         lastLoadedVisibleOffsetSpine = currentSpineIndex;
@@ -8310,8 +8369,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     if (statsTrackingActive && !activeFootnotePreview && readingSpeedHasWordBoundaries(epub->getLanguage())) {
       readingSpeedPageWords = countReadingSpeedWords(*p, readingSpeedContinuation);
     }
-    if (!renderContents(*p, renderFontId, layout.marginTop, layout.marginRight, layout.marginBottom,
-                        layout.marginLeft, /*updatePanel=*/true)) {
+    const unsigned long contStartMs = millis();
+    const bool renderedOk = renderContents(*p, renderFontId, layout.marginTop, layout.marginRight, layout.marginBottom,
+                                           layout.marginLeft, /*updatePanel=*/true);
+    slowWatch.contMs = millis() - contStartMs;
+    if (!renderedOk) {
       currentPageFootnotes.clear();
 #if CROSSINK_APP_CAP_TOUCH
       currentPageFootnoteTouchTargets.fill({});
@@ -8357,21 +8419,28 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       pluginEvents.rendered(static_cast<int>(std::max(0.0f, percent) * 100));
     }
     pageShownAtMs = activeFootnotePreview ? 0UL : millis();
+    const unsigned long statsStartMs = millis();
     startDailyReadingInterval();
+    slowWatch.statsMs = millis() - statsStartMs;
   }
   if (!activeFootnotePreview) {
     const int totalPages = section->estimatedTotalPages();
     // render() also runs on menu/bookmark/screenshot re-renders. Avoid repeating
     // the same progress.bin write unless the rendered position or estimated total changed.
-    if (progressSaveRequiredAfterRelayout || currentSpineIndex != lastSavedSpineIndex ||
-        section->currentPage != lastSavedPage || totalPages != lastSavedPageCount) {
+    if (progressSaveRequiredAfterRelayout || progressSaveDebouncer.hasPending() ||
+        currentSpineIndex != lastSavedSpineIndex || section->currentPage != lastSavedPage ||
+        totalPages != lastSavedPageCount) {
+      const unsigned long saveStartMs = millis();
       if (!queueProgressSave(currentSpineIndex, section->currentPage, totalPages, progressSaveRequiredAfterRelayout)) {
         queueProgressSaveError();
       } else if (progressSaveRequiredAfterRelayout) {
         progressSaveRequiredAfterRelayout = false;
       }
+      slowWatch.saveMs = millis() - saveStartMs;
     }
+    const unsigned long sidxStartMs = millis();
     silentIndexNextChapterIfNeeded(viewportWidth, viewportHeight);
+    slowWatch.sidxMs = millis() - sidxStartMs;
     queueCompletionPromptIfNeeded();
   }
 
@@ -8785,8 +8854,23 @@ bool EpubReaderActivity::queueProgressSave(const int spineIndex, const int curre
   if (activeFootnotePreview) {
     return true;
   }
+  const int prevSpine =
+      progressSaveDebouncer.hasPending()
+          ? static_cast<int>(progressSaveDebouncer.lastObservedPosition() >> 16)
+          : lastSavedSpineIndex;
   const uint32_t positionKey = (static_cast<uint32_t>(spineIndex) << 16) | static_cast<uint16_t>(currentPage);
-  if (!progressSaveDebouncer.observe(positionKey, static_cast<uint32_t>(pageCount)) && !forceSave) {
+  progressSaveDebouncer.observe(positionKey, static_cast<uint32_t>(pageCount));
+  // If navigation returns to the already-persisted position, clear pending
+  // state so exit neither saves a stale page nor writes a redundant copy.
+  if (!forceSave && spineIndex == lastSavedSpineIndex && currentPage == lastSavedPage &&
+      pageCount == lastSavedPageCount) {
+    progressSaveDebouncer.markPersisted(positionKey, static_cast<uint32_t>(pageCount));
+    return true;
+  }
+  // Defer mid-chapter progress.bin writes to chapter changes, relayouts,
+  // sleep, Back-to-Home, and restarts so normal page flips do zero SD writes.
+  const bool chapterChanged = prevSpine >= 0 && spineIndex != prevSpine;
+  if (!forceSave && !chapterChanged) {
     return true;
   }
   return saveProgress(spineIndex, currentPage, pageCount);

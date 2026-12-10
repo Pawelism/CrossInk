@@ -4,6 +4,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #ifndef SIMULATOR
+#include <Arduino.h>
 #include <HalPowerManager.h>
 #include <esp_system.h>
 #else
@@ -74,6 +75,8 @@ bool Session::saveRecord(Record& record, const std::string& bookPath) {
   // Keep CPU at full speed during EPUB MD5 hashing and SD checkpoint writes
   // so idle 10 MHz throttling on ESP32-C3 cannot turn a checkpoint into a stall.
   HalPowerManager::Lock powerLock;
+  const unsigned long t0 = millis();
+  unsigned long docMs = 0;
 #endif
   if (record.document[0] == '\0') {
     if (cachedDocument[0] != '\0' && cachedDocumentBookPath == bookPath) {
@@ -88,11 +91,24 @@ bool Session::saveRecord(Record& record, const std::string& bookPath) {
       cachedDocumentBookPath = bookPath;
       memcpy(cachedDocument, document.c_str(), 33);
     }
+#ifndef SIMULATOR
+    docMs = millis() - t0;
+#endif
   }
+#ifndef SIMULATOR
+  const unsigned long saveStart = millis();
+#endif
   if (!save(record)) {
     LOG_ERR("SessionStats", "Cannot save reading session; retaining for retry");
     return false;
   }
+#ifndef SIMULATOR
+  const unsigned long saveMs = millis() - saveStart;
+  const unsigned long totalMs = millis() - t0;
+  if (totalMs >= 1500) {
+    LOG_INF("SLOW", "journal save tot=%lums doc=%lums save=%lums", totalMs, docMs, saveMs);
+  }
+#endif
   ++checkpointRevision;
   return true;
 }
