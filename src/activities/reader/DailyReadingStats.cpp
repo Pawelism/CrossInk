@@ -12,6 +12,7 @@
 #include <cstring>
 #include <iterator>
 
+#include "util/InPlaceFileWrite.h"
 #include "util/StatsStorage.h"
 
 namespace DailyReadingStats {
@@ -20,6 +21,7 @@ struct Cache {
   uint32_t day = UINT32_MAX;
   Counter counter{};
   uint32_t dirty = 0;
+  bool loaded = false;
 };
 Cache cache[2];
 std::string localDirectory;
@@ -151,15 +153,9 @@ bool saveMonth(uint32_t first, uint8_t count, Month& month) {
   const int target = month.slot == 0 ? 1 : 0;
   const uint32_t generation = month.generation + 1;
   bool ok = false;
-  bool closed = false;
   {
     char path[64];
     monthPath(path, first, target);
-    FsFile file;
-    if (!Storage.openFileForWrite("DailyStats", path, file)) {
-      LOG_ERR("DailyStats", "Cannot write monthly snapshot");
-      return false;
-    }
     uint8_t buf[MONTH_BYTES]{};
     buf[0] = 2;
     buf[1] = 'D';
@@ -173,12 +169,13 @@ bool saveMonth(uint32_t first, uint8_t count, Month& month) {
       put32(entry + 4, month.days[i].uploaded);
     }
     put32(buf + MONTH_BYTES - 4, hashBytes(2166136261u, buf, MONTH_BYTES - 4));
-    ok = file.write(buf, sizeof(buf)) == sizeof(buf) && file.sync();
-    closed = file.close();
+    // Overwrite the alternating slot in place so checkpoints keep their existing
+    // FAT32 cluster instead of truncating and reallocating on every save.
+    ok = writeFileInPlace("DailyStats", path, buf, sizeof(buf));
   }
   bool exists = false, valid = false;
   uint32_t verifiedGeneration = 0;
-  if (!ok || !closed || !readSlot(first, count, target, exists, valid, verifiedGeneration) || !valid ||
+  if (!ok || !readSlot(first, count, target, exists, valid, verifiedGeneration) || !valid ||
       verifiedGeneration != generation) {
     LOG_ERR("DailyStats", "Monthly checkpoint failed; previous snapshot retained");
     return false;
@@ -390,11 +387,21 @@ bool pruneMonth(uint32_t first, uint8_t count) {
   std::replace(std::begin(migratedMonths), std::end(migratedMonths), first, UINT32_MAX);
   return true;
 }
+bool ensureLoaded(Cache& c) {
+  if (c.day == UINT32_MAX || c.loaded) return true;
+  Counter disk;
+  if (!read(c.day, disk)) return false;
+  c.counter.seconds = UINT32_MAX - disk.seconds < c.dirty ? UINT32_MAX : disk.seconds + c.dirty;
+  c.counter.uploaded = disk.uploaded;
+  c.loaded = true;
+  return true;
+}
 bool save(Cache& c) {
   if (!c.dirty) return true;
 #if !defined(SIMULATOR) && !defined(DAILY_READING_STATS_TEST)
   HalPowerManager::Lock powerLock;
 #endif
+  if (!ensureLoaded(c)) return false;
   if (!write(c.day, c.counter)) return false;
   c.dirty = 0;
   return true;
@@ -510,13 +517,18 @@ bool record(uint32_t day, uint32_t seconds, bool allowCheckpoint) {
   if (!chosen) {
     chosen = cache[0].day == UINT32_MAX ? &cache[0] : &cache[1];
     if (!save(*chosen)) return false;
-    Counter counter;
-    if (!read(day, counter)) return false;
-    *chosen = {day, counter, 0};
+    if (allowCheckpoint) {
+      Counter counter;
+      if (!read(day, counter)) return false;
+      *chosen = {day, counter, 0, true};
+    } else {
+      // Defer SD directory/month reads until flush/checkpoint/query so page turns stay SD-free.
+      *chosen = {day, {}, 0, false};
+    }
   }
   chosen->counter.seconds =
       UINT32_MAX - chosen->counter.seconds < seconds ? UINT32_MAX : chosen->counter.seconds + seconds;
-  chosen->dirty += seconds;
+  chosen->dirty = UINT32_MAX - chosen->dirty < seconds ? UINT32_MAX : chosen->dirty + seconds;
   if (allowCheckpoint && chosen->dirty >= READING_STATS_CHECKPOINT_SECONDS && !save(*chosen)) {
     LOG_ERR("DailyStats", "Checkpoint deferred; accepted seconds retained in RAM");
   }
@@ -550,6 +562,7 @@ bool secondsFor(uint32_t day, uint32_t& seconds) {
   seconds = 0;
   const auto found = std::find_if(std::begin(cache), std::end(cache), [day](const Cache& c) { return c.day == day; });
   if (found != std::end(cache)) {
+    if (!ensureLoaded(*found)) return false;
     seconds = found->counter.seconds;
     return true;
   }
@@ -573,8 +586,10 @@ Summary summarize(uint32_t today) {
     const auto found = std::find_if(std::begin(cache), std::end(cache), [day](const Cache& c) { return c.day == day; });
     bool ok = false;
     if (found != std::end(cache)) {
-      seconds = found->counter.seconds;
-      ok = true;
+      if (ensureLoaded(*found)) {
+        seconds = found->counter.seconds;
+        ok = true;
+      }
     } else {
       uint32_t first = 0;
       uint8_t count = 0;

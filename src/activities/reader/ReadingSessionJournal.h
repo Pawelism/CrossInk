@@ -23,13 +23,22 @@ bool uploadPending(Upload upload, void* context);
 bool save(const Record& record);
 
 class Session {
+  static constexpr uint8_t DEFERRED_FLUSH_CAPACITY = 8;
   Record pending{};
   std::string pendingBookPath;
+  Record deferredFlushes[DEFERRED_FLUSH_CAPACITY]{};
+  uint8_t deferredFlushCount = 0;
+  std::string deferredFlushBookPath;
+  std::string cachedDocumentBookPath;
+  char cachedDocument[33]{};
   ReadingStatsDateTime intervalStart{};
   int16_t intervalProgress = UNKNOWN_PROGRESS;
   uint8_t intervalOffset = 255;
   uint32_t checkpointSeconds = 0;
   uint32_t checkpointRevision = 0;
+
+  bool saveRecord(Record& record, const std::string& bookPath);
+  bool flushDeferred();
 
  public:
   void start(const ReadingStatsDateTime& local, uint8_t offset, int16_t progressPermille = UNKNOWN_PROGRESS) {

@@ -69,31 +69,60 @@ bool save(const Record& record) {
          writer.pod(record.endProgressPermille) && writer.commit();
 }
 
-bool Session::checkpoint() {
-  if (pending.seconds < 10 || pending.seconds == checkpointSeconds) return true;
+bool Session::saveRecord(Record& record, const std::string& bookPath) {
 #ifndef SIMULATOR
   // Keep CPU at full speed during EPUB MD5 hashing and SD checkpoint writes
   // so idle 10 MHz throttling on ESP32-C3 cannot turn a checkpoint into a stall.
   HalPowerManager::Lock powerLock;
 #endif
-  if (pending.document[0] == '\0') {
-    const std::string document = BookSyncFile::documentId(pendingBookPath.c_str());
-    if (!hexId(document.c_str())) {
-      LOG_ERR("SessionStats", "Cannot identify session book");
-      return false;
+  if (record.document[0] == '\0') {
+    if (cachedDocument[0] != '\0' && cachedDocumentBookPath == bookPath) {
+      memcpy(record.document, cachedDocument, 33);
+    } else {
+      const std::string document = BookSyncFile::documentId(bookPath.c_str());
+      if (!hexId(document.c_str())) {
+        LOG_ERR("SessionStats", "Cannot identify session book");
+        return false;
+      }
+      memcpy(record.document, document.c_str(), 33);
+      cachedDocumentBookPath = bookPath;
+      memcpy(cachedDocument, document.c_str(), 33);
     }
-    memcpy(pending.document, document.c_str(), 33);
   }
-  if (!save(pending)) {
+  if (!save(record)) {
     LOG_ERR("SessionStats", "Cannot save reading session; retaining for retry");
     return false;
   }
-  checkpointSeconds = pending.seconds;
   ++checkpointRevision;
   return true;
 }
 
+bool Session::flushDeferred() {
+  for (uint8_t i = 0; i < deferredFlushCount; ++i) {
+    if (deferredFlushes[i].seconds >= 10 && !saveRecord(deferredFlushes[i], deferredFlushBookPath)) {
+      const uint8_t remaining = static_cast<uint8_t>(deferredFlushCount - i);
+      for (uint8_t j = 0; j < remaining; ++j) deferredFlushes[j] = deferredFlushes[i + j];
+      for (uint8_t j = remaining; j < deferredFlushCount; ++j) deferredFlushes[j] = {};
+      deferredFlushCount = remaining;
+      return false;
+    }
+    deferredFlushes[i] = {};
+  }
+  deferredFlushCount = 0;
+  deferredFlushBookPath.clear();
+  return true;
+}
+
+bool Session::checkpoint() {
+  if (!flushDeferred()) return false;
+  if (pending.seconds < 10 || pending.seconds == checkpointSeconds) return true;
+  if (!saveRecord(pending, pendingBookPath)) return false;
+  checkpointSeconds = pending.seconds;
+  return true;
+}
+
 bool Session::checkpointIfDue() {
+  if (!flushDeferred()) return false;
   return pending.seconds - checkpointSeconds < READING_STATS_CHECKPOINT_SECONDS || checkpoint();
 }
 
@@ -114,11 +143,28 @@ bool Session::accept(const char* bookPath, const ReadingStatsDateTime& end, cons
   // Normalize subsecond RTC rounding to measured seconds, never add idle time.
   const uint64_t utcEnd = utcStart + seconds;
   // Allow up to 15 s of page-turn / HALF_REFRESH / chapter-boundary render
-  // latency between consecutive pages without splitting the active session and
-  // forcing a synchronous SD flush inside the next turn.
+  // latency between consecutive pages without splitting the active session.
   if (pending.seconds && (pending.utcOffsetMinutes != minutes || utcStart < pending.endedAt ||
                           utcStart > pending.endedAt + 15 || utcEnd - pending.startedAt > 86400)) {
-    if (!flush()) return false;
+    if (pending.seconds < 10 || pending.seconds == checkpointSeconds) {
+      pending = {};
+      pendingBookPath.clear();
+      checkpointSeconds = 0;
+    } else if (!allowCheckpoint) {
+      // Buffer finished sessions in RAM so active reading stays SD-write-free
+      // until sleep, Back-to-Home, or restart flushes them in one pass.
+      const bool needsFlush =
+          deferredFlushCount >= DEFERRED_FLUSH_CAPACITY ||
+          (deferredFlushCount > 0 && deferredFlushBookPath != pendingBookPath);
+      if (needsFlush && !flushDeferred()) return false;
+      if (deferredFlushCount == 0) deferredFlushBookPath = std::move(pendingBookPath);
+      deferredFlushes[deferredFlushCount++] = pending;
+      pending = {};
+      pendingBookPath.clear();
+      checkpointSeconds = 0;
+    } else {
+      if (!flush()) return false;
+    }
   }
   if (!pending.seconds) {
     if (!bookPath || !bookPath[0]) {

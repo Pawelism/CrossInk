@@ -8,6 +8,22 @@
 #include <string>
 #include <vector>
 
+#ifndef O_RDONLY
+#define O_RDONLY 0
+#endif
+#ifndef O_WRONLY
+#define O_WRONLY 1
+#endif
+#ifndef O_RDWR
+#define O_RDWR 2
+#endif
+#ifndef O_CREAT
+#define O_CREAT 0x40
+#endif
+#ifndef O_TRUNC
+#define O_TRUNC 0x200
+#endif
+
 struct HostFileData {
   std::vector<uint8_t> bytes;
   bool directory = false;
@@ -72,6 +88,11 @@ class HalFile : public Print {
     return !fail;
   }
   size_t fileSize() const { return data_ ? data_->bytes.size() : 0; }
+  bool seekSet(size_t offset) {
+    if (!data_ || offset > data_->bytes.size()) return false;
+    cursor_ = offset;
+    return true;
+  }
   bool isDirectory() const { return data_ && data_->directory; }
   size_t getName(char* out, size_t capacity) const {
     const std::string name = name_.substr(name_.find_last_of('/') + 1);
@@ -131,6 +152,25 @@ class HalStorage {
         if (entry.first.starts_with(prefix)) file.entries_.push_back(entry);
     }
     return file;
+  }
+  HalFile open(const char* path, int oflag) {
+    const bool writable = (oflag & (O_WRONLY | O_RDWR)) != 0;
+    if (!writable) return open(path);
+    if (faults.failOpenWrite) return {};
+    auto it = files.find(path);
+    std::shared_ptr<HostFileData> data;
+    if (it == files.end()) {
+      if (!(oflag & O_CREAT)) return {};
+      data = std::make_shared<HostFileData>();
+      files[path] = data;
+    } else if (oflag & O_TRUNC) {
+      data = std::make_shared<HostFileData>();
+      files[path] = data;
+    } else {
+      data = it->second;
+    }
+    ++faults.writes;
+    return HalFile(data, path);
   }
   bool openFileForRead(const char*, const std::string& path, HalFile& file) {
     if (faults.failReadPath == path) return false;
