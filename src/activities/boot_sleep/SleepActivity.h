@@ -22,6 +22,10 @@ class SleepActivity final : public Activity {
   void onEnter() override;
   void showSleepPopup();
   void paintSleepScreen();
+  // Draws the Quick Resume moon into the framebuffer without refreshing the panel
+  // so the "Entering sleep..." popup remains visible until all sleep saves finish.
+  bool prepareDeferredQuickResumeFrame();
+  void flushDeferredQuickResumeDisplay();
   bool needsPreparationSnapshot() const;
   void finishChargingScreen(bool showedIndicator) { cleanPreparationFrame = showedIndicator; }
   void setChargingPreparation(ChargingBookPreparation* job) { preparation = job; }
@@ -60,6 +64,8 @@ class SleepActivity final : public Activity {
   BitmapPlacement prepareSleepBitmap(Bitmap& bitmap) const;
   bool drawSleepBitmap(Bitmap& bitmap, const BitmapPlacement& placement) const;
   bool renderBitmapSleepScreen(Bitmap& bitmap) const;
+  void drawLastScreenMoon() const;
+  void displayLastScreenSleepFrame() const;
   void renderLastScreenSleepScreen() const;
   void renderBlankSleepScreen() const;
   void renderOverlaySleepScreen(Bitmap* cover = nullptr) const;
@@ -67,6 +73,8 @@ class SleepActivity final : public Activity {
   bool canSnapshotOverlayBackground = false;
   bool overlayBackgroundAvailable = false;
   bool quickResumeBackgroundAvailable = true;
+  bool quickResumeDisplayed = false;
+  bool deferredQuickResumeDisplay = false;
   bool sleepPopupShown = false;
   bool cleanPreparationFrame = false;
   std::string currentBookPath;

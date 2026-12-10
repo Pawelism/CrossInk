@@ -959,6 +959,7 @@ void ActivityManager::notifyUserInput() {
 
 void ActivityManager::exitActivity(const RenderLock& lock) {
   // Note: lock must be held by the caller
+  deferredSleepDisplay = nullptr;
   if (currentActivity) {
     TouchRegistry::getInstance().clear();
     currentActivity->onExit();
@@ -1193,7 +1194,9 @@ void ActivityManager::goToReaderAndRunMenuAction(std::string path, const uint8_t
 }
 
 bool ActivityManager::goToSleep(SleepRequest request, ChargingBookPreparation* requestedPreparation,
-                                SleepSyncBook* syncBook, void (*beforePreparation)(const SleepSyncBook&)) {
+                                SleepSyncBook* syncBook, void (*beforePreparation)(const SleepSyncBook&),
+                                const bool deferQuickResumeDisplay) {
+  deferredSleepDisplay = nullptr;
   // A C3 network boot uses a smaller render task stack for the lifetime of the boot.
   auto* preparation = hasReaderRenderStack ? requestedPreparation : nullptr;
   // Picco needs a newly drawn frame as the backdrop for its charging status strip.
@@ -1212,7 +1215,11 @@ bool ActivityManager::goToSleep(SleepRequest request, ChargingBookPreparation* r
                                        renderer.getOrientation(), preserveSleepFrame);
   // Image viewers can repaint on exit. Only these activities retain an early final frame.
   const bool fromReaderOrHome = readerPage || isHomeActivity();
-  const bool earlyMoon = !preserveSleepFrame && !preparation && sleepActivity && quickResume && fromReaderOrHome;
+  const bool deferQuickResume =
+      deferQuickResumeDisplay && !preserveSleepFrame && !preparation && sleepActivity && quickResume &&
+      fromReaderOrHome;
+  const bool earlyMoon =
+      !deferQuickResume && !preserveSleepFrame && !preparation && sleepActivity && quickResume && fromReaderOrHome;
   if (!sleepActivity) {
     LOG_ERR("ACT", "Could not allocate sleep activity; saving outgoing activities before sleep");
     if (!preserveSleepFrame) GUI.drawPopup(renderer, tr(STR_ENTERING_SLEEP));
@@ -1278,11 +1285,24 @@ bool ActivityManager::goToSleep(SleepRequest request, ChargingBookPreparation* r
   if (sleepScreen && !preserveSleepFrame && !earlyMoon && !renderBeforeExit &&
       (!(requestedPreparation && requestedPreparation->pollWake()) ||
        (preparation && preparation->showedIndicator()))) {
-    sleepScreen->onEnter();
+    if (deferQuickResume && sleepScreen->prepareDeferredQuickResumeFrame()) {
+      deferredSleepDisplay = sleepScreen;
+    } else {
+      sleepScreen->onEnter();
+    }
   }
   if (deliverAfterScreen) pluginJoinAttempted = pluginevents::deliverSleepEvents();
   if (syncBook) syncBook->pluginJoinAttempted = pluginJoinAttempted;
   return sleepScreen && sleepScreen->hasMonochromeFrame();
+}
+
+void ActivityManager::finishDeferredSleepDisplay() {
+  if (!deferredSleepDisplay) return;
+  SleepActivity* sleepScreen = deferredSleepDisplay;
+  deferredSleepDisplay = nullptr;
+  if (currentActivity.get() == sleepScreen) {
+    sleepScreen->flushDeferredQuickResumeDisplay();
+  }
 }
 
 void ActivityManager::goToBoot() { replaceActivity(std::make_unique<BootActivity>(renderer, mappedInput)); }

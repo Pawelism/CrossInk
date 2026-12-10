@@ -1360,8 +1360,8 @@ static void sleepWithChargingPreparation(SleepRequest request) {
   }
 #endif
   ChargingBookPreparation preparation;
-  [[maybe_unused]] const bool monochromeSleepFrame =
-      activityManager.goToSleep(request, prepare ? &preparation : nullptr, sleepSync, beforePreparation);
+  [[maybe_unused]] const bool monochromeSleepFrame = activityManager.goToSleep(
+      request, prepare ? &preparation : nullptr, sleepSync, beforePreparation, /*deferQuickResumeDisplay=*/true);
   trustedtime::note();
   // Reader exit may already have saved this state. Save after the sleep screen
   // appears, skipping an unchanged snapshot while still retrying failed saves.
@@ -1406,6 +1406,7 @@ static void sleepWithChargingPreparation(SleepRequest request) {
       BatteryDiagnosticLog::enabled() && gpio.isUsbConnected() && Storage.ready() && !usbWakeRequested;
   const bool storageSynced = !logWhileUsb || Storage.syncFilesystem();
   if (storageSynced && logWhileUsb) {
+    activityManager.finishDeferredSleepDisplay();
     usbWakeRequested = holdSleepWhileUsbPowered(monochromeSleepFrame);
   }
   const bool storageStopped = storageSynced && stopStorageForSleep();
@@ -1428,6 +1429,9 @@ static void sleepWithChargingPreparation(SleepRequest request) {
     return;
   }
 
+  // Storage is fully flushed and stopped: clear the "Entering sleep..." popup
+  // and reveal the Quick Resume moon right before deep sleep begins.
+  activityManager.finishDeferredSleepDisplay();
 #if FREEINK_DEVICE_PICCO
 #if CROSSINK_BATTERY_DIAG_LOG
   if (!logWhileUsb && !usbWakeRequested) usbWakeRequested = holdSleepWhileUsbPowered(monochromeSleepFrame);

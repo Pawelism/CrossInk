@@ -625,8 +625,11 @@ void SleepActivity::paintSleepScreen() {
   display.setInverted(retainPageColors && SETTINGS.screenInverted != 0);
 
   if (renderQuickResume) {
+    if (quickResumeDisplayed) return;
     if (!quickResumeBackgroundAvailable) return renderDefaultSleepScreen();
-    return renderLastScreenSleepScreen();
+    renderLastScreenSleepScreen();
+    quickResumeDisplayed = true;
+    return;
   }
 
   const auto sleepScreen = SETTINGS.sleepScreen;
@@ -684,6 +687,7 @@ void SleepActivity::showSleepPopup() {
     overlayBackgroundAvailable = overlay;
   } else if (quickResume) {
     renderLastScreenSleepScreen();
+    quickResumeDisplayed = true;
   } else {
     // No scratch for the popup rectangle. Show feedback and rebuild the page on entry.
     GUI.drawPopup(renderer, message);
@@ -1101,7 +1105,9 @@ void SleepActivity::renderDashboardSleepScreen() const {
   displayMonochromeSleepScreen();
 }
 
-void SleepActivity::renderLastScreenSleepScreen() const {
+void SleepActivity::drawLastScreenMoon() const {
+  const auto orientation = renderer.getOrientation();
+  if (APP_STATE.lastSleepFromReader) renderer.setOrientation(sleepPopupOrientation);
   const auto safe = UITheme::getInstance().getScreenSafeArea(renderer);
   if (ReaderUtils::readerDarkModeEnabled()) {
     renderer.drawImageInverted(MoonIcon, safe.x, safe.y + safe.height - MOONICON_HEIGHT, MOONICON_WIDTH,
@@ -1110,8 +1116,12 @@ void SleepActivity::renderLastScreenSleepScreen() const {
     renderer.drawImage(MoonIcon, safe.x, safe.y + safe.height - MOONICON_HEIGHT, MOONICON_WIDTH, MOONICON_HEIGHT);
   }
   drawIndexingLabel();
-  // Normally only the moon differs from the displayed frame, so a differential FAST
-  // update avoids the flashing clean pass on an inverted night-mode page.
+  renderer.setOrientation(orientation);
+}
+
+void SleepActivity::displayLastScreenSleepFrame() const {
+  // Only the moon (and clearing any temporary sleep popup) differs from the
+  // displayed frame, so a differential FAST update avoids a full-screen flash.
   if (cleanPreparationFrame) {
     renderer.displayBuffer(HalDisplay::FULL_REFRESH);
     monochromeFrame = true;
@@ -1120,6 +1130,30 @@ void SleepActivity::renderLastScreenSleepScreen() const {
   } else {
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
   }
+}
+
+void SleepActivity::renderLastScreenSleepScreen() const {
+  drawLastScreenMoon();
+  displayLastScreenSleepFrame();
+}
+
+bool SleepActivity::prepareDeferredQuickResumeFrame() {
+  monochromeFrame = false;
+  if (!SETTINGS.usesQuickResumeSleep(fromTimeout) || !quickResumeBackgroundAvailable || quickResumeDisplayed) {
+    return false;
+  }
+  Activity::onEnter();
+  display.setInverted(SETTINGS.screenInverted != 0);
+  drawLastScreenMoon();
+  deferredQuickResumeDisplay = true;
+  return true;
+}
+
+void SleepActivity::flushDeferredQuickResumeDisplay() {
+  if (!deferredQuickResumeDisplay) return;
+  deferredQuickResumeDisplay = false;
+  quickResumeDisplayed = true;
+  displayLastScreenSleepFrame();
 }
 
 void SleepActivity::renderBlankSleepScreen() const {

@@ -42,6 +42,7 @@ struct SleepSyncBook {
 };
 
 enum class StrId : uint16_t;
+class SleepActivity;
 
 class Activity;    // forward declaration
 class RenderLock;  // forward declaration
@@ -122,6 +123,9 @@ class ActivityManager {
   // Target reader retained underneath nested screens while Home/Reader cancels
   // each child through the ordinary activity-result path.
   Activity* pendingHomeReaderTarget = nullptr;
+  // Non-owning pointer to currentActivity when Quick Resume defers the final
+  // moon refresh until all sleep saves and SD shutdown finish.
+  SleepActivity* deferredSleepDisplay = nullptr;
 
   // A one-shot Home selection to restore after Settings replaces Home. This
   // is intentionally not persisted as recent-book order.
@@ -209,7 +213,10 @@ class ActivityManager {
   void goToReaderAndRunMenuAction(std::string path, uint8_t action);
   // Returns true only when sleep rendered a known complete B/W frame.
   bool goToSleep(SleepRequest request = {}, ChargingBookPreparation* preparation = nullptr,
-                 SleepSyncBook* syncBook = nullptr, void (*beforePreparation)(const SleepSyncBook&) = nullptr);
+                 SleepSyncBook* syncBook = nullptr, void (*beforePreparation)(const SleepSyncBook&) = nullptr,
+                 bool deferQuickResumeDisplay = false);
+  // Flushes any deferred Quick Resume moon refresh after sleep storage shutdown completes.
+  void finishDeferredSleepDisplay();
   void goToBoot();
   void goToFullScreenMessage(StrId title, StrId message);
   void goToCrashReport();
