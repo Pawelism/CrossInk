@@ -34,6 +34,16 @@ constexpr size_t MAX_ID_BYTES = 64;
 constexpr size_t MAX_HEADER_FIELD_BYTES = 4096;
 constexpr char CLIPPINGS_DIR[] = "/.crosspoint/clippings";
 constexpr size_t TEXT_COPY_BUFFER_SIZE = 128;
+#ifdef ARDUINO
+// Cached Home-menu presence hint (-1 unknown, 0 none, 1 present). Invalidated
+// on every store write, deletion, or migration.
+int8_t s_hasAnyClippingsCache = -1;
+#endif
+inline void invalidateClippingsPresenceCache() {
+#ifdef ARDUINO
+  s_hasAnyClippingsCache = -1;
+#endif
+}
 
 uint32_t creationTimeUtc() {
   const time_t now = time(nullptr);
@@ -983,12 +993,27 @@ bool ClippingStore::writeToFile(const Rewrite& rewrite) {
     if (rewrite.binding && needsSyncKey(clippings[i])) clippings[i].scoped = clippings[i].uploaded = true;
     clippings[i].syncKeyLength = newKeyLengths[i];
   }
+#ifdef ARDUINO
+  s_hasAnyClippingsCache = 1;
+#endif
   return true;
 }
 
 bool ClippingStore::hasAnyClippings() {
-  if (!Storage.exists(CLIPPINGS_DIR)) return false;
-  return !Storage.listFiles(CLIPPINGS_DIR, 1).empty();
+#ifdef ARDUINO
+  if (s_hasAnyClippingsCache >= 0) return s_hasAnyClippingsCache != 0;
+#endif
+  if (!Storage.exists(CLIPPINGS_DIR)) {
+#ifdef ARDUINO
+    s_hasAnyClippingsCache = 0;
+#endif
+    return false;
+  }
+  const bool found = !Storage.listFiles(CLIPPINGS_DIR, 1).empty();
+#ifdef ARDUINO
+  s_hasAnyClippingsCache = found ? 1 : 0;
+#endif
+  return found;
 }
 
 bool ClippingStore::getAllClippedBooks(std::vector<ClippedBookEntry>& out) {
@@ -1058,6 +1083,7 @@ void ClippingStore::deleteForFilePath(const std::string& filePath, const std::st
   const std::string path = storeFilePathForBook(filePath, bookType);
   if (Storage.exists(path.c_str())) {
     Storage.remove(path.c_str());
+    invalidateClippingsPresenceCache();
   }
 }
 

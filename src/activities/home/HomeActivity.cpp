@@ -434,13 +434,16 @@ bool readCarouselCacheHeader(FsFile& file, CarouselCacheHeader& header) {
   return true;
 }
 
-bool hasValidCarouselDiskCache(const std::vector<RecentBook>& recentBooks, const GfxRenderer& renderer, int bookIdx) {
+bool hasValidCarouselDiskCache(const std::vector<RecentBook>& recentBooks, const GfxRenderer& renderer, int bookIdx,
+                               std::string* outKey = nullptr, uint64_t* outKeyHash = nullptr) {
   const int bookCount = static_cast<int>(recentBooks.size());
   if (bookIdx < 0 || bookIdx >= bookCount) return false;
 
   std::string cacheKey;
   uint64_t cacheKeyHash = 0;
   buildCarouselCacheKey(recentBooks, renderer, cacheKey, cacheKeyHash);
+  if (outKey) *outKey = cacheKey;
+  if (outKeyHash) *outKeyHash = cacheKeyHash;
 
   FsFile cacheFile;
   if (!Storage.openFileForRead("HOME", carouselCachePath(bookIdx), cacheFile)) {
@@ -933,8 +936,12 @@ void HomeActivity::onEnter() {
     minimalMenuIndex = findMenuActionIndex(menuItems, HomeMenuAction::Plugins);
   }
 
-  if (isCarouselTheme && hasValidCarouselDiskCache(recentBooks, renderer, getHighlightedBookIndex())) {
-    preRenderCarouselFrames();
+  if (isCarouselTheme) {
+    std::string carouselKey;
+    uint64_t carouselKeyHash = 0;
+    if (hasValidCarouselDiskCache(recentBooks, renderer, getHighlightedBookIndex(), &carouselKey, &carouselKeyHash)) {
+      preRenderCarouselFrames(&carouselKey, carouselKeyHash);
+    }
   }
 
   requestUpdate();
@@ -1359,7 +1366,7 @@ int HomeActivity::chooseCarouselEvictionSlot(int centerIdx, int bookCount, std::
   return evictSlot;
 }
 
-void HomeActivity::preRenderCarouselFrames() {
+void HomeActivity::preRenderCarouselFrames(const std::string* precomputedKey, const uint64_t precomputedKeyHash) {
   const int bookCount = static_cast<int>(recentBooks.size());
   if (bookCount == 0) return;
 
@@ -1367,7 +1374,12 @@ void HomeActivity::preRenderCarouselFrames() {
   // reuse a stale snapshot built before carousel-sized thumbs existed.
   std::string newKey;
   uint64_t newKeyHash = 0;
-  buildCarouselCacheKey(recentBooks, renderer, newKey, newKeyHash);
+  if (precomputedKey) {
+    newKey = *precomputedKey;
+    newKeyHash = precomputedKeyHash;
+  } else {
+    buildCarouselCacheKey(recentBooks, renderer, newKey, newKeyHash);
+  }
 
   // Cache hit: same books in same order — reuse without any SD reads
   if (newKey == gCarouselCache.key && gCarouselCache.frameCount > 0) {

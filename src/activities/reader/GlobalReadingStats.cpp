@@ -165,22 +165,46 @@ void serializeStats(const GlobalReadingStats& stats, uint8_t* data) {
   memcpy(data + GLOBAL_STATS_FILE_SIZE_V3, stats.counterId.bytes.data(), stats.counterId.bytes.size());
 }
 
-StatsLoadOutcome loadFromOpenFile(FsFile& f, GlobalReadingStats& out) {
+StatsLoadOutcome loadFromOpenFile(FsFile& f, GlobalReadingStats& out, progress_record::Slot* outSlot = nullptr) {
   StatsLoadOutcome outcome;
-  outcome.fileSize = two_slot::payloadLength(f, f.fileSize() == GLOBAL_STATS_FILE_SIZE_V3 + two_slot::TRAILER_BYTES
-                                                    ? GLOBAL_STATS_FILE_SIZE_V3
-                                                    : GLOBAL_STATS_FILE_SIZE);
+  if (outSlot) *outSlot = {};
+  const size_t rawFileSize = f.fileSize();
+  const size_t trailerPayloadSize =
+      rawFileSize == GLOBAL_STATS_FILE_SIZE_V3 + two_slot::TRAILER_BYTES ? GLOBAL_STATS_FILE_SIZE_V3
+                                                                         : GLOBAL_STATS_FILE_SIZE;
+  const bool hasFullTrailer = rawFileSize == trailerPayloadSize + two_slot::TRAILER_BYTES;
 
-  uint8_t data[GLOBAL_STATS_FILE_SIZE] = {};
-  const size_t bytesToRead = std::min(outcome.fileSize, static_cast<size_t>(GLOBAL_STATS_FILE_SIZE));
-  const int n = f.read(data, bytesToRead);
-  if (n <= 0 || static_cast<size_t>(n) != bytesToRead) return outcome;
+  uint8_t data[two_slot::MAX_FILE_BYTES] = {};
+  const size_t bytesToRead = std::min(rawFileSize, sizeof(data));
+  const int rawRead = f.read(data, bytesToRead);
+  if (rawRead <= 0 || static_cast<size_t>(rawRead) != bytesToRead) return outcome;
+
+  if (hasFullTrailer) {
+    if (progress_record::readU32(data + trailerPayloadSize + 4) !=
+        progress_record::crc32(data, trailerPayloadSize + 4)) {
+      return outcome;
+    }
+    outcome.fileSize = trailerPayloadSize;
+    if (outSlot) {
+      outSlot->kind = progress_record::SlotKind::Versioned;
+      outSlot->seq = progress_record::readU32(data + trailerPayloadSize);
+    }
+  } else {
+    outcome.fileSize = rawFileSize;
+    if (outSlot && rawFileSize > 0) {
+      outSlot->kind = progress_record::SlotKind::Legacy;
+    }
+  }
+
+  const int n = static_cast<int>(std::min(outcome.fileSize, static_cast<size_t>(GLOBAL_STATS_FILE_SIZE)));
   outcome.version = data[0];
 
   // A partial trailer on a current-version payload is a torn slot. Try the other save.
   if (outcome.version == GLOBAL_STATS_VERSION && outcome.fileSize > GLOBAL_STATS_FILE_SIZE &&
-      outcome.fileSize < GLOBAL_STATS_FILE_SIZE + two_slot::TRAILER_BYTES)
+      outcome.fileSize < GLOBAL_STATS_FILE_SIZE + two_slot::TRAILER_BYTES) {
+    if (outSlot) outSlot->kind = progress_record::SlotKind::Invalid;
     return outcome;
+  }
 
   if (outcome.fileSize > static_cast<size_t>(GLOBAL_STATS_FILE_SIZE) || outcome.version > GLOBAL_STATS_VERSION) {
     outcome.result = StatsLoadResult::NewerFormat;
@@ -202,8 +226,10 @@ StatsLoadOutcome loadFromOpenFile(FsFile& f, GlobalReadingStats& out) {
   }
 
   if (!((n == GLOBAL_STATS_FILE_SIZE && data[0] == GLOBAL_STATS_VERSION) ||
-        (n == GLOBAL_STATS_FILE_SIZE_V3 && data[0] == 3)))
+        (n == GLOBAL_STATS_FILE_SIZE_V3 && data[0] == 3))) {
+    if (outSlot) outSlot->kind = progress_record::SlotKind::Invalid;
     return outcome;
+  }
   loadCommonFields(data, out);
   out.completedBooks = readLe32(data, 13);
   for (size_t i = 0; i < out.timeOfDaySeconds.size(); ++i) {
@@ -279,19 +305,34 @@ static bool confirmedMissingFile(const char* path, const bool recovering = false
 
 static StatsLoadOutcome loadFromFile(const char* path, GlobalReadingStats& out, bool primary = false) {
   StatsLoadOutcome outcome;
+  progress_record::Slot primarySlot;
   FsFile f;
   if (!Storage.openFileForRead("GSTATS", path, f)) {
     if (confirmedMissingFile(path)) outcome.result = StatsLoadResult::Missing;
     return outcome;
   }
-  outcome = loadFromOpenFile(f, out);
-  if (!f.close()) outcome.result = StatsLoadResult::Invalid;
+  outcome = loadFromOpenFile(f, out, &primarySlot);
+  if (!f.close()) {
+    outcome.result = StatsLoadResult::Invalid;
+    primarySlot.kind = progress_record::SlotKind::Invalid;
+  }
   if (primary && outcome.result != StatsLoadResult::NewerFormat) {
-    const std::string selected =
-        two_slot::preferredPath("GSTATS", path, GLOBAL_STATS_FILE_SIZE, false, GLOBAL_STATS_FILE_SIZE_V3);
-    if (selected != path && Storage.openFileForRead("GSTATS", selected, f)) {
-      outcome = loadFromOpenFile(f, out);
-      if (!f.close()) outcome.result = StatsLoadResult::Invalid;
+    const std::string backupPath = std::string(path) + ".bak";
+    if (Storage.exists(backupPath.c_str()) && Storage.openFileForRead("GSTATS", backupPath, f)) {
+      GlobalReadingStats backupStats;
+      progress_record::Slot backupSlot;
+      StatsLoadOutcome backupOutcome = loadFromOpenFile(f, backupStats, &backupSlot);
+      if (!f.close()) {
+        backupOutcome.result = StatsLoadResult::Invalid;
+        backupSlot.kind = progress_record::SlotKind::Invalid;
+      }
+      if (backupOutcome.result == StatsLoadResult::Ok &&
+          progress_record::newest(primarySlot, backupSlot) == progress_record::BACKUP) {
+        out = backupStats;
+        outcome = backupOutcome;
+      } else if (outcome.result != StatsLoadResult::Ok && backupOutcome.result == StatsLoadResult::NewerFormat) {
+        outcome = backupOutcome;
+      }
     }
   }
   return outcome;

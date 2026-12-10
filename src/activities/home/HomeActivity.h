@@ -123,7 +123,7 @@ class HomeActivity final : public Activity {
   void freeCoverBuffer();     // Free the stored cover buffer
   void invalidateCoverCache();
   void invalidatePolarityMismatchedCaches();
-  void preRenderCarouselFrames();
+  void preRenderCarouselFrames(const std::string* precomputedKey = nullptr, uint64_t precomputedKeyHash = 0);
   void freeCarouselFrames();
   bool allocateCarouselFrameSlots(int targetFrameCount);
   bool saveCarouselFrameToDisk(uint64_t cacheKeyHash, int bookCount, int bookIdx, int slotIdx);

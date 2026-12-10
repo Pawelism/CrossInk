@@ -171,6 +171,37 @@ int readBookStats(const std::string& cachePath, uint8_t (&data)[STATS_FILE_SIZE]
   FsFile f;
   for (uint8_t version = STATS_FILE_VERSION; version >= OLDEST_VERSIONED_STATS_FILE_VERSION; --version) {
     const std::string name = statsFileNameForVersion(version);
+    const std::string local = StatsStorage::localPath(cachePath + "/" + name);
+    if (local.empty()) continue;
+    const size_t expectedSize = static_cast<size_t>(statsSizeForVersion(version));
+    uint8_t primaryBuf[two_slot::MAX_FILE_BYTES] = {};
+    uint8_t backupBuf[two_slot::MAX_FILE_BYTES] = {};
+    two_slot::SlotRead primary = two_slot::readSlot("STATS", local.c_str(), expectedSize, primaryBuf);
+    two_slot::SlotRead backup = two_slot::readSlot("STATS", (local + ".bak").c_str(), expectedSize, backupBuf);
+
+    const auto slotValid = [&](const two_slot::SlotRead& slot, const uint8_t* buf) {
+      return slot.slot.kind != progress_record::SlotKind::Invalid && slot.size == expectedSize && buf[0] == version &&
+             (version < STATS_FILE_VERSION_V6 || validPaceFraction(buf));
+    };
+    const bool primaryOk = slotValid(primary, primaryBuf);
+    const bool backupOk = slotValid(backup, backupBuf);
+    if (!primaryOk) primary.slot.kind = progress_record::SlotKind::Invalid;
+    if (!backupOk) backup.slot.kind = progress_record::SlotKind::Invalid;
+
+    // Fast path: pick the newest valid slot directly without re-opening or seeking.
+    // When primary is absent and backup is an unversioned legacy file, fall through
+    // to recovery so an interrupted legacy .tmp save still wins over .bak.
+    const bool needLegacyTempRecovery =
+        !primary.present && (!backupOk || backup.slot.kind != progress_record::SlotKind::Versioned);
+    if (!needLegacyTempRecovery && (primaryOk || backupOk)) {
+      const bool useBackup = progress_record::newest(primary.slot, backup.slot) == progress_record::BACKUP;
+      const uint8_t* chosen = useBackup ? backupBuf : primaryBuf;
+      memcpy(data, chosen, expectedSize);
+      if (version != STATS_FILE_VERSION) LOG_DBG("STATS", "Reading older stats snapshot %s", name.c_str());
+      return static_cast<int>(expectedSize);
+    }
+    if (!primary.present && !backup.present && !Storage.exists((local + ".tmp").c_str())) continue;
+
     if (!openRecoverableStatsFile(cachePath + "/" + name, f, version)) continue;
     const int n = readStatsPayload(f, data);
     if (n != statsSizeForVersion(version) || data[0] != version ||

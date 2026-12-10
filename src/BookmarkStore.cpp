@@ -25,6 +25,16 @@ constexpr char READ_FOLDER[] = "/Read";
 constexpr uint32_t MAX_BOOKMARK_HEADER_FIELD_BYTES = 1024;
 // Paths here are fixed directory + format + numeric hash, never full book paths.
 constexpr size_t BOOKMARK_STORE_PATH_BYTES = 96;
+#ifdef ARDUINO
+// Cached Home-menu presence hint (-1 unknown, 0 none, 1 present). Invalidated
+// on every store write, deletion, recovery, or migration.
+int8_t s_hasAnyBookmarksCache = -1;
+#endif
+inline void invalidateBookmarksPresenceCache() {
+#ifdef ARDUINO
+  s_hasAnyBookmarksCache = -1;
+#endif
+}
 const atomic_file::Operations BOOKMARK_FILE_OPS{
     nullptr,
     [](void*, const char* path) { return Storage.exists(path); },
@@ -195,6 +205,7 @@ bool deleteBookmarkStorePath(const std::string& path, const std::string& reasonT
     LOG_ERR("BKS", "Failed to delete %s bookmark file: %s", reasonTag.c_str(), path.c_str());
     return false;
   }
+  invalidateBookmarksPresenceCache();
   return true;
 }
 
@@ -691,6 +702,9 @@ bool BookmarkStore::writeToFile() const {
     Storage.remove(temporary);
     return false;
   }
+#ifdef ARDUINO
+  s_hasAnyBookmarksCache = 1;
+#endif
   return true;
 }
 
@@ -1046,10 +1060,21 @@ bool BookmarkStore::rollbackRenameMigration(RenameMigration& migration) {
 }
 
 bool BookmarkStore::hasAnyBookmarks() {
+#ifdef ARDUINO
+  if (s_hasAnyBookmarksCache >= 0) return s_hasAnyBookmarksCache != 0;
+#endif
   FsFile dir = Storage.open(BOOKMARKS_DIR);
-  if (!dir) return false;
+  if (!dir) {
+#ifdef ARDUINO
+    s_hasAnyBookmarksCache = 0;
+#endif
+    return false;
+  }
   const bool found = nextBookmarkHeader(dir, nullptr);
   dir.close();
+#ifdef ARDUINO
+  s_hasAnyBookmarksCache = found ? 1 : 0;
+#endif
   return found;
 }
 

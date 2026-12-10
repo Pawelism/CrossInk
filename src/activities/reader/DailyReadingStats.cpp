@@ -118,15 +118,17 @@ bool readSlot(uint32_t first, uint8_t count, int slot, bool& exists, bool& valid
 bool loadMonth(uint32_t first, uint8_t count, Month& month, bool convertingLegacy = false) {
   month = {};
   unsigned existingSlots = 0;
+  Counter slotDays[31]{};
   for (int slot = 0; slot < 2; ++slot) {
     bool exists, valid;
     uint32_t generation = 0;
-    if (!readSlot(first, count, slot, exists, valid, generation)) return false;
+    if (!readSlot(first, count, slot, exists, valid, generation, slotDays)) return false;
     if (exists) existingSlots |= 1u << slot;
     const uint32_t delta = generation - month.generation;
     if (valid && (month.slot < 0 || (delta != 0 && delta < 0x80000000u))) {
       month.generation = generation;
       month.slot = slot;
+      memcpy(month.days, slotDays, sizeof(month.days));
     }
   }
   if (month.slot < 0) {
@@ -138,11 +140,6 @@ bool loadMonth(uint32_t first, uint8_t count, Month& month, bool convertingLegac
     if (existingSlots == 2) return true;
     if (existingSlots) LOG_ERR("DailyStats", "No valid monthly snapshot");
     return !existingSlots;
-  }
-  bool exists, valid;
-  if (!readSlot(first, count, month.slot, exists, valid, month.generation, month.days) || !valid) {
-    LOG_ERR("DailyStats", "Monthly snapshot changed while reading");
-    return false;
   }
   return true;
 }
@@ -286,11 +283,37 @@ bool nextMonth(uint32_t after, uint32_t& first) {
 bool migrateMonth(uint32_t first, uint8_t count) {
   if (migratedMonths[0] == first || migratedMonths[1] == first) return true;
   bool anyLegacy = false;
-  for (uint8_t i = 0; !anyLegacy && i < count; ++i) {
-    for (const char* suffix : {"", ".bak", ".tmp"}) {
-      char path[64];
-      legacyPath(path, first + i, suffix);
-      anyLegacy |= Storage.exists(path);
+  if (Storage.exists(localDirectory.c_str())) {
+    FsFile dir = Storage.open(localDirectory.c_str());
+    if (!dir || !dir.isDirectory()) {
+      dir.close();
+      LOG_ERR("DailyStats", "Cannot open daily stats directory");
+      return false;
+    }
+    bool scanOk = true;
+    for (FsFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
+      char name[32]{};
+      const bool regular = !file.isDirectory();
+      const size_t length = file.getName(name, sizeof(name));
+      file.close();
+      if (!regular) continue;
+      if (!length) {
+        scanOk = false;
+        break;
+      }
+      uint32_t day = 0;
+      if (((length == 9 && strcmp(name + 5, ".bin") == 0) ||
+           (length == 13 && (strcmp(name + 5, ".bin.bak") == 0 || strcmp(name + 5, ".bin.tmp") == 0))) &&
+          digits(name, 5, day) && day >= first && day - first < count) {
+        anyLegacy = true;
+        break;
+      }
+    }
+    scanOk = scanOk && !FsHelpers::directoryIterationFailed(dir);
+    dir.close();
+    if (!scanOk) {
+      LOG_ERR("DailyStats", "Daily stats directory scan failed");
+      return false;
     }
   }
   if (anyLegacy) {
@@ -541,10 +564,37 @@ Summary summarize(uint32_t today) {
   Summary summary;
   uint64_t total = 0;
   summary.hasSevenDayAverage = today + 1 >= days;
+  Month loadedMonth;
+  uint32_t loadedFirst = UINT32_MAX;
+  uint32_t failedFirst = UINT32_MAX;
   for (uint32_t offset = 0; offset < days && offset <= today; ++offset) {
+    const uint32_t day = today - offset;
     uint32_t seconds = 0;
-    if (!secondsFor(today - offset, seconds)) {
-      LOG_ERR("DailyStats", "Cannot read daily counter for day %lu", static_cast<unsigned long>(today - offset));
+    const auto found = std::find_if(std::begin(cache), std::end(cache), [day](const Cache& c) { return c.day == day; });
+    bool ok = false;
+    if (found != std::end(cache)) {
+      seconds = found->counter.seconds;
+      ok = true;
+    } else {
+      uint32_t first = 0;
+      uint8_t count = 0;
+      if (monthFor(day, first, count)) {
+        if (first == loadedFirst) {
+          seconds = loadedMonth.days[day - first].seconds;
+          ok = true;
+        } else if (first != failedFirst) {
+          if (prepareDirectory() && migrateMonth(first, count) && loadMonth(first, count, loadedMonth)) {
+            loadedFirst = first;
+            seconds = loadedMonth.days[day - first].seconds;
+            ok = true;
+          } else {
+            failedFirst = first;
+          }
+        }
+      }
+    }
+    if (!ok) {
+      LOG_ERR("DailyStats", "Cannot read daily counter for day %lu", static_cast<unsigned long>(day));
       summary.hasSevenDayAverage = false;
       continue;
     }
