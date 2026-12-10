@@ -57,7 +57,6 @@ inline bool writeFileInPlace(const char* moduleName, const char* path, const uin
     file.close();
     return false;
   }
-  file.flush();
   const bool synced = file.sync();
   const bool closed = file.close();
   if (!synced || !closed) {

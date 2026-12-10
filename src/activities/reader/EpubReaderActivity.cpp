@@ -171,13 +171,13 @@ bool readerInputWakePending() {
 constexpr uint32_t IDLE_SD_FONT_PREWARM_MIN_FREE = 64U * 1024U;
 constexpr uint32_t IDLE_SD_FONT_PREWARM_MIN_MAX_ALLOC = 40U * 1024U;
 // On PSRAM-less C3 (e.g. Xteink X3), EpubGrayscale needs a transient ~52 KiB
-// whole-plane buffer plus 24 KiB free / 4 KiB maxAlloc reserve (~76 KiB / 56 KiB).
-// Keep neighbor page caching strictly above that waterline so async grayscale
-// overlap is never starved.
-constexpr uint32_t NEIGHBOR_CACHE_RENDER_MIN_FREE = 86U * 1024U;
-constexpr uint32_t NEIGHBOR_CACHE_RENDER_MIN_MAX_ALLOC = 60U * 1024U;
-constexpr uint32_t NEIGHBOR_CACHE_PREFETCH_MIN_FREE = 98U * 1024U;
-constexpr uint32_t NEIGHBOR_CACHE_PREFETCH_MIN_MAX_ALLOC = 62U * 1024U;
+// whole-plane buffer plus 24 KiB free / 4 KiB maxAlloc reserve (~75 KiB / 55 KiB).
+// Keep neighbor page caching above that waterline while still fitting X3's
+// ~86-100 KiB steady-state free heap so prefetch/neighbor hits actually activate.
+constexpr uint32_t NEIGHBOR_CACHE_RENDER_MIN_FREE = 78U * 1024U;
+constexpr uint32_t NEIGHBOR_CACHE_RENDER_MIN_MAX_ALLOC = 57U * 1024U;
+constexpr uint32_t NEIGHBOR_CACHE_PREFETCH_MIN_FREE = 88U * 1024U;
+constexpr uint32_t NEIGHBOR_CACHE_PREFETCH_MIN_MAX_ALLOC = 60U * 1024U;
 constexpr unsigned long MIN_READING_STATS_PAGE_MS = 2000UL;
 constexpr uint32_t MIN_READING_PACE_SAMPLE_SECONDS = 2;
 constexpr uint16_t FOOTNOTE_PREVIEW_MAX_PAGES = 3;
@@ -1811,7 +1811,7 @@ void EpubReaderActivity::commitReadingStatsSession() {
   statsCheckpointRevision = 0;
 }
 
-void EpubReaderActivity::finalizeReadingStatsOnExit() {
+void EpubReaderActivity::finalizeReadingStatsOnExit(uint8_t* deferredSyncBits) {
   syncStatsTrackingState();
   commitReadingStatsSession();
   if (!epub) return;
@@ -1821,7 +1821,11 @@ void EpubReaderActivity::finalizeReadingStatsOnExit() {
     const bool bookSaved = stats.save(epub->getCachePath());
     const bool globalSaved = !(statsTrackingActive || pendingStatsCommit) || globalStats.save();
     if (bookSaved && globalSaved) {
-      pendingSync.mark(epub->getPath(), SyncPending::STATS_BIT);
+      if (deferredSyncBits) {
+        *deferredSyncBits |= SyncPending::STATS_BIT;
+      } else {
+        pendingSync.mark(epub->getPath(), SyncPending::STATS_BIT);
+      }
     } else {
       LOG_ERR("ERS", "Could not finish saving reading history on exit");
     }
@@ -2945,8 +2949,10 @@ void EpubReaderActivity::onExit() {
   // Reset orientation back to portrait for the rest of the UI
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
 
-  APP_STATE.readerActivityLoadCount = 0;
-  APP_STATE.saveToFile();
+  if (APP_STATE.readerActivityLoadCount != 0) {
+    APP_STATE.readerActivityLoadCount = 0;
+    APP_STATE.saveToFile();
+  }
 
   // Complete an automatically moved book only when leaving the End-of-Book
   // screen. Paging back cancels the automatic move and must not mark it read.
@@ -2957,8 +2963,9 @@ void EpubReaderActivity::onExit() {
     }
   }
 
-  finalizeReadingStatsOnExit();
-  flushPendingSyncMark();  // before a Read-folder move below renames the entry
+  uint8_t exitSyncBits = 0;
+  finalizeReadingStatsOnExit(&exitSyncBits);
+  flushPendingSyncMark(exitSyncBits);  // before a Read-folder move below renames the entry
 
   BOOKMARKS.unload();
   CLIPPINGS.unload();
@@ -3575,16 +3582,16 @@ const Page* EpubReaderActivity::findCachedNeighborPage(const int spineIndex, con
 }
 
 std::unique_ptr<Page> EpubReaderActivity::takeCachedNeighborPage(const int spineIndex, const int pageNumber,
-                                                                 Section::ReferenceTextInfo* outRefText) {
+                                                                 Section::ReferenceTextInfo* const outRefText) {
   if (!section || activeFootnotePreview) return nullptr;
   const uint32_t layoutSig = section->layoutSignature();
   for (auto& slot : cachedNeighborPages) {
     if (slot.page && slot.spineIndex == spineIndex && slot.pageNumber == pageNumber && slot.layoutSig == layoutSig &&
         slot.sectionPtr == section.get() && slot.sectionGen == cachedNeighborSectionGen) {
-      auto page = std::move(slot.page);
-      if (outRefText && slot.hasRefText) {
-        *outRefText = slot.refText;
+      if (outRefText) {
+        *outRefText = slot.hasRefText ? slot.refText : Section::ReferenceTextInfo{};
       }
+      auto page = std::move(slot.page);
       slot = {};
       return page;
     }
@@ -3592,9 +3599,8 @@ std::unique_ptr<Page> EpubReaderActivity::takeCachedNeighborPage(const int spine
   return nullptr;
 }
 
-void EpubReaderActivity::storeCachedNeighborPage(const int spineIndex, const int pageNumber,
-                                                 std::unique_ptr<Page> page,
-                                                 const Section::ReferenceTextInfo* refText) {
+void EpubReaderActivity::storeCachedNeighborPage(const int spineIndex, const int pageNumber, std::unique_ptr<Page> page,
+                                                 const Section::ReferenceTextInfo* const refText) {
   if (!page || !section || section->isBuilding() || activeFootnotePreview || page->hasImages()) return;
   const uint32_t layoutSig = section->layoutSignature();
   pruneNeighborPages(spineIndex, section->currentPage, layoutSig);
@@ -3636,13 +3642,8 @@ void EpubReaderActivity::storeCachedNeighborPage(const int spineIndex, const int
   slot.sectionGen = cachedNeighborSectionGen;
   slot.sectionPtr = section.get();
   slot.page = std::move(page);
-  if (refText) {
-    slot.refText = *refText;
-    slot.hasRefText = true;
-  } else {
-    slot.refText = {};
-    slot.hasRefText = false;
-  }
+  slot.hasRefText = refText != nullptr;
+  slot.refText = refText ? *refText : Section::ReferenceTextInfo{};
   slot.lastUsedSeq = ++cachedNeighborPageSeq;
 }
 
@@ -3724,8 +3725,8 @@ void EpubReaderActivity::idlePrewarmNextPage() {
   idlePrewarmFontId = renderFontId;
   idlePrewarmLayoutSig = layoutSig;
 
-  Section::ReferenceTextInfo prefetchedRefText{};
-  auto page = section->loadPage(nextPage, &prefetchedRefText);
+  Section::ReferenceTextInfo refText{};
+  auto page = section->loadPage(nextPage, &refText);
   if (!page) {
     LOG_DBG("ERS", "Idle next-page prefetch skipped: failed to load spine=%d page=%d", currentSpineIndex, nextPage);
     return;
@@ -3749,7 +3750,7 @@ void EpubReaderActivity::idlePrewarmNextPage() {
   }
 
   if (!page->hasImages()) {
-    storeCachedNeighborPage(currentSpineIndex, nextPage, std::move(page), &prefetchedRefText);
+    storeCachedNeighborPage(currentSpineIndex, nextPage, std::move(page), &refText);
   }
 }
 
@@ -3975,12 +3976,15 @@ void EpubReaderActivity::applyKeptPosition(const KeptPosition::Offer& offer) {
   requestUpdate();
 }
 
-void EpubReaderActivity::flushPendingSyncMark() {
-  if (!pendingSyncDue.exchange(false, std::memory_order_relaxed) || !epub) return;
+void EpubReaderActivity::flushPendingSyncMark(const uint8_t extraBits) {
+  uint8_t bits = extraBits;
+  if (pendingSyncDue.exchange(false, std::memory_order_relaxed)) {
+    // Reading moves the position and, only with tracking on, the book's stats.
+    bits |= SyncPending::PROGRESS_BIT | (statsTrackingActive ? SyncPending::STATS_BIT : uint8_t{0});
+  }
+  if (bits == 0 || !epub) return;
   HalPowerManager::Lock powerLock;
-  // Reading moves the position and, only with tracking on, the book's stats.
-  pendingSync.mark(epub->getPath(),
-                   SyncPending::PROGRESS_BIT | (statsTrackingActive ? SyncPending::STATS_BIT : uint8_t{0}));
+  pendingSync.mark(epub->getPath(), bits);
 }
 
 void EpubReaderActivity::loop() {
@@ -4054,6 +4058,17 @@ void EpubReaderActivity::loop() {
     if (!backRelease) backRelease = mappedInput.wasReleased(MappedInputManager::Button::Back);
     return *backRelease;
   };
+  // When no long-press Back shortcut is assigned, fire short Back on press
+  // rather than waiting for release (saves ~100-200 ms of tap latency).
+  const bool immediateBackEnabled =
+      SETTINGS.longPressBackAction == CrossPointSettings::LONG_MENU_OFF && !longPressBackHandled;
+  const auto consumeShortBack = [&] {
+    if (immediateBackEnabled && mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      mappedInput.suppressNextBackRelease();
+      return true;
+    }
+    return wasBackReleased() && mappedInput.getHeldTime() < ReaderUtils::GO_HOME_MS;
+  };
   const bool userInputPending = rawReaderInput || touch.tapped || touch.prev || touch.next;
   if (userInputPending) {
     lastIdleIndexMs = millis();
@@ -4081,8 +4096,7 @@ void EpubReaderActivity::loop() {
     }
   }
 
-  if (RenderLock::peek() && !touch.prev && !touch.next && wasBackReleased() &&
-      mappedInput.getHeldTime() < ReaderUtils::GO_HOME_MS) {
+  if (RenderLock::peek() && !touch.prev && !touch.next && consumeShortBack()) {
     const int depth = footnoteDepth.load(std::memory_order_relaxed);
     if (depth > 0 && !longPressBackHandled) {
       // The lock can be held by a redraw (e.g. after closing the drawer), not
@@ -4247,7 +4261,7 @@ void EpubReaderActivity::loop() {
 #endif
 
   if (automaticPageTurnActive && !endOfBookMenuOpen) {
-    if (confirmReleased || (!touch.prev && !touch.next && wasBackReleased()) ||
+    if (confirmReleased || (!touch.prev && !touch.next && consumeShortBack()) ||
         ReaderUtils::isTouchMenuGesture(mappedInput)) {
       automaticPageTurnActive = false;
       // updates chapter title space to indicate page turn disabled
@@ -4326,7 +4340,8 @@ void EpubReaderActivity::loop() {
     return;
   }
 
-  if (!longPressBackHandled && mappedInput.isPressed(MappedInputManager::Button::Back) &&
+  if (!longPressBackHandled && SETTINGS.longPressBackAction != CrossPointSettings::LONG_MENU_OFF &&
+      mappedInput.isPressed(MappedInputManager::Button::Back) &&
       mappedInput.getHeldTime() >= ReaderUtils::GO_HOME_MS) {
     longPressBackHandled = true;
     const auto action = static_cast<CrossPointSettings::LONG_PRESS_MENU_ACTION>(SETTINGS.longPressBackAction);
@@ -4340,7 +4355,7 @@ void EpubReaderActivity::loop() {
   }
 
   // Short press BACK goes directly to home (or restores position if viewing footnote)
-  if (!touch.prev && !touch.next && wasBackReleased() && mappedInput.getHeldTime() < ReaderUtils::GO_HOME_MS) {
+  if (!touch.prev && !touch.next && consumeShortBack()) {
     const int depth = footnoteDepth.load(std::memory_order_relaxed);
     if (depth > 0) {
       if (!restoreSavedPosition(depth)) deferredFootnoteBackDepth = depth;
@@ -8076,6 +8091,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     while (!activeFootnotePreview && section->isPartial() &&
            section->currentPage >= static_cast<int>(section->pageCount)) {
       if (!section->isBuilding()) {
+        clearNeighborPages();
         const int renderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
         const SectionBuildProfile profile = buildProfileForRenderMode(normalizeRenderMode(SETTINGS.epubRenderMode));
         if (!section->startBuild(readerRenderSpecForProfile(renderFontId, viewportWidth, viewportHeight, profile))) {
@@ -8748,13 +8764,19 @@ bool EpubReaderActivity::saveReadingProgress() {
 }
 
 bool EpubReaderActivity::saveLinkStack() const {
-  return EpubLinkReturnState::save(epub->getCachePath(), savedPositions, footnoteDepth,
-                                   activeFootnotePreview || !pendingFootnotePreviewAnchor.empty());
+  const bool preview = activeFootnotePreview || !pendingFootnotePreviewAnchor.empty();
+  const int depth = footnoteDepth.load(std::memory_order_relaxed);
+  const int savedDepth = EpubLinkReturnState::resumeDepth(depth, preview);
+  if (savedDepth == 0 && linkStackAbsentOnDisk) return true;
+  const bool saved = EpubLinkReturnState::save(epub->getCachePath(), savedPositions, depth, preview);
+  linkStackAbsentOnDisk = saved && savedDepth == 0;
+  return saved;
 }
 
 void EpubReaderActivity::loadLinkStack() {
   int depth = 0;
-  EpubLinkReturnState::load(epub->getCachePath(), savedPositions, depth, epub->getSpineItemsCount());
+  linkStackAbsentOnDisk =
+      EpubLinkReturnState::load(epub->getCachePath(), savedPositions, depth, epub->getSpineItemsCount());
   footnoteDepth.store(depth, std::memory_order_relaxed);
 }
 

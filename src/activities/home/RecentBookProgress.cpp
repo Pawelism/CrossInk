@@ -18,6 +18,7 @@
 #include "RecentBooksStore.h"
 #include "activities/reader/EpubReaderUtils.h"
 #include "util/FileContentEquals.h"
+#include "util/InPlaceFileWrite.h"
 
 namespace {
 constexpr uint32_t EPUB_PERCENT_CACHE_MAGIC = 0x45505250;  // "EPRP"
@@ -70,15 +71,7 @@ void saveCachedEpubPercentToCachePath(const std::string& cachePath, const float 
   const std::string path = epubPercentCachePath(cachePath);
   if (fileContentEquals("RBPR", path.c_str(), data, sizeof(data))) return;
 
-  FsFile file;
-  if (!Storage.openFileForWrite("RBPR", path, file)) {
-    LOG_ERR("RBPR", "failed to open EPUB percent cache for write: %s", cachePath.c_str());
-    return;
-  }
-
-  const bool writeOk = file.write(data, sizeof(data)) == sizeof(data) && file.sync();
-  file.close();
-  if (!writeOk) {
+  if (!writeFileInPlace("RBPR", path.c_str(), data, sizeof(data))) {
     LOG_ERR("RBPR", "failed to write EPUB percent cache: %s", cachePath.c_str());
   }
 }

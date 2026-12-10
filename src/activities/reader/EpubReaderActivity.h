@@ -318,7 +318,7 @@ class EpubReaderActivity final : public Activity {
   bool pendingStatsCommit = false;
   void syncStatsTrackingState();
   void commitReadingStatsSession();
-  void finalizeReadingStatsOnExit();
+  void finalizeReadingStatsOnExit(uint8_t* deferredSyncBits = nullptr);
   uint32_t globalStatsResetRevisionAtPanelOpen = 0;
   uint32_t ttfRenderGenerationAtPanelOpen = 0;
   bool pendingTtfRenderRelayout = false;
@@ -427,6 +427,9 @@ class EpubReaderActivity final : public Activity {
   SavedPosition savedPositions[MAX_FOOTNOTE_DEPTH] = {};
   // Render can pop a failed preview. Only the depth is read without RenderLock.
   std::atomic<int> footnoteDepth{0};
+  // True once loadLinkStack() confirms links.bin is absent on disk, letting an
+  // empty saveLinkStack() skip redundant SD existence/recovery probes on exit.
+  mutable bool linkStackAbsentOnDisk = false;
   // Main-loop input only; the saved depth prevents a second pop after render recovery.
   int deferredFootnoteBackDepth = 0;
 
@@ -487,7 +490,7 @@ class EpubReaderActivity final : public Activity {
   // flags the mark; the main loop and onExit() write it.
   SyncPending::SessionMarker pendingSync;
   std::atomic<bool> pendingSyncDue{false};
-  void flushPendingSyncMark();
+  void flushPendingSyncMark(uint8_t extraBits = 0);
   bool progressSaveRequiredAfterRelayout = false;
   // Adapted from Sichroteph/YACP commit 3f3c5fc42e794c021edb9832856ef98c2d2065b9
   // (MIT): retain one render-only strip instead of reallocating it on every
