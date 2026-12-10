@@ -28,6 +28,8 @@ constexpr unsigned long BUTTON_DEBOUNCE_REPOLL_MS = 6;
 // Poll cadence adapted from Sichroteph/YACP commit
 // 6d1f10f4bae52d282a088f9b2e45aaac96da8377 (MIT).
 constexpr unsigned long X3_USB_POLL_MS = 1000;
+constexpr unsigned long X3_USB_IDLE_POLL_MS = 4000;
+constexpr unsigned long X3_USB_IDLE_AFTER_MS = 5000;
 
 // The X3-vs-X4 fingerprint (freeink::detectXteinkVerdict) only makes sense on
 // Xteink hardware; other boards keep their compile-time BoardConfig profile.
@@ -216,7 +218,12 @@ void HalGPIO::update() {
 
   usbStateChanged = false;
   const unsigned long now = millis();
-  if (deviceIsX3() && usbStateSampled && now - lastUsbPollMs < X3_USB_POLL_MS) {
+  if (wasAnyPressed() || wasAnyReleased() || getHeldTime() > 0 || getPowerButtonHeldTime() > 0) {
+    lastInputActivityMs = now;
+  }
+  const unsigned long x3UsbPollIntervalMs =
+      (!lastUsbConnected && now - lastInputActivityMs >= X3_USB_IDLE_AFTER_MS) ? X3_USB_IDLE_POLL_MS : X3_USB_POLL_MS;
+  if (deviceIsX3() && usbStateSampled && now - lastUsbPollMs < x3UsbPollIntervalMs) {
     return;
   }
 

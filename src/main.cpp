@@ -2163,11 +2163,25 @@ static bool handleSlideSwitch() {
 #endif
 
 // Adapted from Justin Mitchell, CrossPoint #4494. The A4 driver keeps panel
-// power on for 500 ms after a completed refresh, regardless of input activity.
+// power on for 500 ms after a completed refresh; the X3 UC8253 driver parks
+// its HV booster after 4 s of idle while preserving controller RAM.
 static void idleDisplayWhileAwake() {
-#if FREEINK_DEVICE_EEGO_A4
+#if FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_X3
+#if !FREEINK_DEVICE_EEGO_A4
+  if (!gpio.deviceIsX3()) return;
+#endif
   RenderLock lock(RenderLock::Mode::Try);
-  if (lock.ownsLock()) display.controllerIdle();
+  if (!lock.ownsLock()) return;
+#if FREEINK_DEVICE_EEGO_A4
+  if (BoardConfig::isEegoA4()) {
+    display.controllerIdle();
+    return;
+  }
+#endif
+  if (display.needsControllerIdle()) {
+    HalPowerManager::Lock powerLock;  // Ensure normal APB clock for the SPI CMD_POWER_OFF write.
+    display.controllerIdle();
+  }
 #endif
 }
 
@@ -2326,7 +2340,11 @@ void loop() {
 #endif
                                  || halTiltSensor.hadActivity();
   // Match upstream after all input sources have been sampled, before shortcut returns.
-  idleDisplayWhileAwake();
+  // Skip parking the panel on the exact frame fresh user input arrived so we never
+  // pay a 51 ms POF immediately followed by a 126 ms PON.
+  if (!userInputReceived) {
+    idleDisplayWhileAwake();
+  }
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
@@ -2615,10 +2633,11 @@ void loop() {
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
 #if FREEINK_DEVICE_EEGO_A4
       // The A4's GSLX680 is polled, not an input-wake source. A short
-      // capacitive Home tap can start and end inside the normal 50 ms wait.
+      // capacitive Home tap can start and end inside a longer wait.
       waitForInput(16);
 #else
-      waitForInput(tiltActive ? 50 : 200);
+      // InputWake wakes immediately on any hardware button event via semaphore.
+      waitForInput(tiltActive ? 50 : 500);
 #endif
     } else {
       // Short delay to prevent tight loop while still being responsive

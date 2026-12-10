@@ -364,6 +364,14 @@ bool HalDisplay::displayGrayscaleBaseAsync(RefreshMode fallback) {
 #endif
 }
 
+bool HalDisplay::needsControllerIdle() const {
+#ifdef SIMULATOR
+  return false;
+#else
+  return einkDisplay.needsControllerIdle();
+#endif
+}
+
 void HalDisplay::controllerIdle() {
 #ifndef SIMULATOR
   HalSpiBus::Lock spiLock;

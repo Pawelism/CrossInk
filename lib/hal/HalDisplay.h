@@ -101,6 +101,8 @@ class HalDisplay {
 
   // Power management
   void deepSleep();
+  // True when controllerIdle() has pending SPI power-down work (no SPI traffic).
+  bool needsControllerIdle() const;
   // Caller holds RenderLock; parks the controller without changing device sleep or frontlight.
   void controllerIdle();
 

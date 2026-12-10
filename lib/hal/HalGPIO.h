@@ -30,6 +30,7 @@ class HalGPIO {
   bool usbStateChanged = false;
   bool usbStateSampled = false;
   unsigned long lastUsbPollMs = 0;
+  unsigned long lastInputActivityMs = 0;
 
  public:
   // HAL-owned, normalized multi-touch representation. Activities must not
