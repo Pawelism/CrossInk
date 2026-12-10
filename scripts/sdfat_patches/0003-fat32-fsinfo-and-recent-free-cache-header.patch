@@ -1,0 +1,27 @@
+Subject: [PATCH 3/4] FatPartition: add recent-free cluster cache fields
+
+Store up to 8 recently freed clusters in FatPartition so freeChain() can
+return freed clusters for immediate O(1) reuse without rewinding
+m_allocSearchStart back into occupied FAT32 space.
+
+---
+--- a/src/FatLib/FatPartition.h
++++ b/src/FatLib/FatPartition.h
+@@ -91,6 +91,7 @@ class FatPartition {
+    */
+   uint8_t* end() {
+     m_fatType = 0;
++    m_recentFreeCount = 0;
+     return cacheClear();
+   }
+   /** \return The number of File Allocation Tables. */
+@@ -159,6 +160,9 @@ class FatPartition {
+   uint8_t m_fatCount;                // FAT count (1 or 2).
+   uint16_t m_rootDirEntryCount;      // Number of entries in FAT16 root dir.
+   Cluster_t m_allocSearchStart;      // Start cluster for alloc search.
++  static const uint8_t m_recentFreeCap = 8;
++  Cluster_t m_recentFree[m_recentFreeCap];
++  uint8_t m_recentFreeCount = 0;
+   uint32_t m_sectorsPerFat;          // FAT size in sectors
+   Sector_t m_dataStartSector;        // First data sector number.
+   Sector_t m_fatStartSector;         // Start sector for first FAT.

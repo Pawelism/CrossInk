@@ -31,6 +31,12 @@ PATCHES = (
     ("0002-allow-separate-fat-cache-override.patch", "src/SdFatConfig.h",
      "7889975cad262158e1623c873730210c41c55c2198830d668952b82e588ff7cc",
      "32104db82acc857b70c7fe20740afbffa9f7dee0a7c685c106febfa989fdbe77"),
+    ("0003-fat32-fsinfo-and-recent-free-cache-header.patch", "src/FatLib/FatPartition.h",
+     "0b690cf645d6191fb8671f53abb6c81adb58cc3041053012dc6e48bcdd5cece5",
+     "269ceb9aa6db854ac6122da748b99de88b59f2c2254b950462e32e4d9dd47609"),
+    ("0004-fat32-fsinfo-and-recent-free-cache.patch", "src/FatLib/FatPartition.cpp",
+     "30a3cda8dbd777016ea4b4844f3314e8a0d753fab340b7de1696cc2c626d0141",
+     "7463591a4a6cf49a339aeddcd40a6c0ea177234ce5b1b9535dfa246444f29549"),
 )
 
 
