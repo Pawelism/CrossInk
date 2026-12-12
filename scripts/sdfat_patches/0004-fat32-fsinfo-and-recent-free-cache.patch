@@ -1,14 +1,8 @@
-Subject: [PATCH 4/4] FatPartition: seed FAT32 search from FSINFO and cache freed clusters
-
-Seed m_allocSearchStart from FAT32 FSINFO.nextFree on mount, reuse recently
-freed clusters via a small LIFO cache instead of rewinding m_allocSearchStart
-into occupied space, and wrap around to cluster 2 in allocateCluster() and
-allocContiguous().
-
----
+diff --git a/src/FatLib/FatPartition.cpp b/src/FatLib/FatPartition.cpp
+index 942ae90..bbd3a83 100644
 --- a/src/FatLib/FatPartition.cpp
 +++ b/src/FatLib/FatPartition.cpp
-@@ -29,45 +29,71 @@
+@@ -29,45 +29,72 @@
  //------------------------------------------------------------------------------
  bool FatPartition::allocateCluster(Cluster_t current, Cluster_t* next) {
    Cluster_t find;
@@ -88,6 +82,7 @@ allocContiguous().
 +      if (fg && f == 0) {
 +        if (setStart) {
 +          m_allocSearchStart = find;
++          m_fsInfoDirty = true;
 +        }
 +        located = true;
 +        break;
@@ -109,7 +104,7 @@ allocContiguous().
    // Mark end of chain.
    if (!fatPutEOC(find)) {
      DBG_FAIL_MACRO;
-@@ -90,21 +116,40 @@ fail:
+@@ -90,21 +117,40 @@ fail:
  //------------------------------------------------------------------------------
  // find a contiguous group of clusters
  bool FatPartition::allocContiguous(uint32_t count, Cluster_t* firstCluster) {
@@ -154,7 +149,7 @@ allocContiguous().
      }
      uint32_t f;
      int8_t fg = fatGet(endCluster, &f);
-@@ -119,6 +164,11 @@ bool FatPartition::allocContiguous(uint32_t count, Cluster_t* firstCluster) {
+@@ -119,6 +165,11 @@ bool FatPartition::allocContiguous(uint32_t count, Cluster_t* firstCluster) {
        }
        // cluster in use try next cluster as bgnCluster
        bgnCluster = endCluster + 1;
@@ -166,7 +161,15 @@ allocContiguous().
      } else if ((endCluster - bgnCluster + 1) == count) {
        // done - found space
        break;
-@@ -314,8 +364,8 @@ bool FatPartition::freeChain(Cluster_t cluster) {
+@@ -128,6 +179,7 @@ bool FatPartition::allocContiguous(uint32_t count, Cluster_t* firstCluster) {
+   // Remember possible next free cluster.
+   if (setStart) {
+     m_allocSearchStart = endCluster;
++    m_fsInfoDirty = true;
+   }
+   // mark end of chain
+   if (!fatPutEOC(endCluster)) {
+@@ -314,8 +366,8 @@ bool FatPartition::freeChain(Cluster_t cluster) {
      }
      // Add one to count of free clusters.
      updateFreeClusterCount(1);
@@ -177,27 +180,33 @@ allocContiguous().
      }
      cluster = next;
    } while (fg);
-@@ -401,6 +451,7 @@ bool FatPartition::init(FsBlockDevice* dev, uint8_t part,
+@@ -401,6 +453,10 @@ bool FatPartition::init(FsBlockDevice* dev, uint8_t part,
    uint8_t tmp;
    m_fatType = 0;
    m_allocSearchStart = 1;
 +  m_recentFreeCount = 0;
++  m_fsInfoSector = 0;
++  m_fsInfoNextFree = 0xFFFFFFFFUL;
++  m_fsInfoDirty = false;
    m_cache.init(dev);
  #if USE_SEPARATE_FAT_CACHE
    m_fatCache.init(dev);
-@@ -494,7 +545,20 @@ bool FatPartition::init(FsBlockDevice* dev, uint8_t part,
+@@ -494,7 +550,23 @@ bool FatPartition::init(FsBlockDevice* dev, uint8_t part,
      m_fatType = 16;
    } else {
      m_rootDirStart = getLe32(bpb->fat32RootCluster);
 +    const uint16_t fsInfoSector = getLe16(bpb->fat32FSInfoSector);
      m_fatType = 32;
 +    if (fsInfoSector > 0 && fsInfoSector < (m_fatStartSector - startSector)) {
++      const Sector_t absFsInfoSector = startSector + fsInfoSector;
 +      const FsInfo_t* fsi = reinterpret_cast<const FsInfo_t*>(
-+          dataCachePrepare(startSector + fsInfoSector, FsCache::CACHE_FOR_READ));
++          dataCachePrepare(absFsInfoSector, FsCache::CACHE_FOR_READ));
 +      if (fsi && getLe32(fsi->leadSignature) == FSINFO_LEAD_SIGNATURE &&
 +          getLe32(fsi->structSignature) == FSINFO_STRUCT_SIGNATURE &&
 +          getLe32(fsi->trailSignature) == FSINFO_TRAIL_SIGNATURE) {
 +        const Cluster_t nextFree = getLe32(fsi->nextFree);
++        m_fsInfoSector = absFsInfoSector;
++        m_fsInfoNextFree = nextFree;
 +        if (nextFree >= 2 && nextFree <= m_lastCluster) {
 +          m_allocSearchStart = nextFree - 1;
 +        }
@@ -206,3 +215,41 @@ allocContiguous().
    }
    m_cache.setMirrorOffset(m_sectorsPerFat);
  #if USE_SEPARATE_FAT_CACHE
+@@ -505,3 +577,37 @@ bool FatPartition::init(FsBlockDevice* dev, uint8_t part,
+ fail:
+   return false;
+ }
++//------------------------------------------------------------------------------
++bool FatPartition::syncFsInfo() {
++  if (!m_fsInfoDirty || m_fatType != 32 || m_fsInfoSector == 0) {
++    return true;
++  }
++  Cluster_t nextFree = m_allocSearchStart + 1;
++  if (nextFree < 2 || nextFree > m_lastCluster) {
++    nextFree = 2;
++  }
++  const bool invalidDiskHint =
++      m_fsInfoNextFree < 2 || m_fsInfoNextFree > m_lastCluster;
++  const bool movedFarEnough =
++      nextFree < m_fsInfoNextFree || (nextFree - m_fsInfoNextFree) >= 8;
++  if (!invalidDiskHint && !movedFarEnough) {
++    return true;
++  }
++  FsInfo_t* fsi = reinterpret_cast<FsInfo_t*>(
++      dataCachePrepare(m_fsInfoSector, FsCache::CACHE_FOR_READ));
++  if (!fsi) {
++    return false;
++  }
++  if (getLe32(fsi->leadSignature) == FSINFO_LEAD_SIGNATURE &&
++      getLe32(fsi->structSignature) == FSINFO_STRUCT_SIGNATURE &&
++      getLe32(fsi->trailSignature) == FSINFO_TRAIL_SIGNATURE) {
++    setLe32(fsi->freeCount, 0xFFFFFFFFUL);
++    setLe32(fsi->nextFree, nextFree);
++    m_cache.dirty();
++    m_fsInfoNextFree = nextFree;
++  } else {
++    m_fsInfoSector = 0;
++  }
++  m_fsInfoDirty = false;
++  return true;
++}
