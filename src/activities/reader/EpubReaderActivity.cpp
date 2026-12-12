@@ -4311,7 +4311,8 @@ void EpubReaderActivity::loop() {
         // count-only refresh should not restart the automatic turn timer.
         const unsigned long now = millis();
         const unsigned long interval = pageTurnDuration;
-        if (now - lastPageTurnTime >= interval && now - lastRenderCompleteMs >= interval) {
+        if (ReaderIdleSchedule::autoTurnRemaining(now, lastPageTurnTime, lastRenderCompleteMs, interval) == 0) {
+          HalPowerManager::Lock powerLock;
           pageTurn(lock, true, "auto");
           return;
         }

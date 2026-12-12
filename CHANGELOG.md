@@ -22,6 +22,7 @@
 
 ### Changed
 
+- Allow the processor to slow down between automatic EPUB turns and schedule next-page preparation closer to 250 ms after a page is drawn.
 - With Incremental indexing, readers with PSRAM finish the current EPUB chapter and prepare the start of the next one while you read. The chapter page count includes all parts of chapters split by Inky.
 - Focus Reading bolds the first letter of short words and half of longer words, rounded up to a maximum of nine letters.
 - In Incremental mode, reopen EPUBs at your saved page and return to your reading position sooner after font or layout changes. Rebuilt pages are kept even if you leave before indexing finishes.

@@ -2465,11 +2465,18 @@ void loop() {
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
+  static unsigned long lastCpuActivityTime = lastActivityTime;
   const bool transitionWasAborted = storageTransitionAborted.exchange(false, std::memory_order_relaxed);
-  if (userInputReceived || activityManager.preventAutoSleep() || transitionWasAborted ||
-      usbResult == UsbSerialFileTransfer::ProcessResult::SyncActivity) {
-    lastActivityTime = millis();         // Reset inactivity timer
-    powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
+  const bool keepAwake = activityManager.preventAutoSleep();
+  // EPUB automatic turns keep the sleep timeout reset through the dwell,
+  // but only input and real work need the active clock. Other vetoes stay fast.
+  const bool needsSpeed = userInputReceived || transitionWasAborted ||
+                          usbResult == UsbSerialFileTransfer::ProcessResult::SyncActivity ||
+                          (keepAwake && !activityManager.isEpubReaderActive());
+  if (needsSpeed || keepAwake) lastActivityTime = millis();
+  if (needsSpeed) {
+    lastCpuActivityTime = lastActivityTime;
+    powerManager.setPowerSaving(false);
   }
   if (userInputReceived) {
     activityManager.notifyUserInput();
@@ -2535,7 +2542,7 @@ void loop() {
   };
   const auto canIdle = []() {
     // Both input backends retain the last hold duration after release.
-    return millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS &&
+    return millis() - lastCpuActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS &&
            !mappedInputManager.hasPendingActivity();
   };
   // The A4's GSLX680 is polled, not an input-wake source, so keep a 16 ms wait
@@ -2719,6 +2726,7 @@ void loop() {
   const unsigned long activityDuration = millis() - activityStartTime;
   // A blocking activity (for example an OPDS download) is not idle time.
   lastActivityTime += activityDuration;
+  lastCpuActivityTime += activityDuration;
 
 #ifdef SIMULATOR
   runSimulatorSmokeTestTick();
