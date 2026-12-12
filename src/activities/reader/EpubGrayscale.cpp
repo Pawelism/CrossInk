@@ -124,6 +124,41 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
   const int displayWidthBytes = renderer.getDisplayWidthBytes();
   const size_t planeBytes = static_cast<size_t>(displayWidthBytes) * displayHeight;
 
+  // Measure successful async passes with a serial listener. The panel may
+  // already be idle by the time we wait, so this measures the observed tail.
+#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 1 && !defined(SIMULATOR)
+  const bool trace = asyncRefreshPending && logSerial;
+  const unsigned long started = trace ? micros() : 0;
+  unsigned long staged = 0, ready = 0;
+#endif
+  const auto waitForBase = [&] {
+#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 1 && !defined(SIMULATOR)
+    if (trace) staged = micros();
+#endif
+    renderer.waitRefreshComplete();
+    refreshPending = false;
+#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 1 && !defined(SIMULATOR)
+    if (trace) ready = micros();
+#endif
+  };
+  const auto finish = [&]([[maybe_unused]] const char* path) {
+    renderer.setRenderMode(GfxRenderer::BW);
+#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 1 && !defined(SIMULATOR)
+    const unsigned long uploaded = trace ? micros() : 0;
+#endif
+    renderer.displayGrayBuffer();
+    renderer.cleanupGrayscaleWithFrameBuffer();
+#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 1 && !defined(SIMULATOR)
+    if (trace) {
+      const unsigned long done = micros();
+      const auto heap = MemoryBudget::snapshot();
+      LOG_INF("AA", "%s us stage=%lu wait=%lu tail=%lu display+cleanup=%lu free=%u max=%u", path,
+              staged - started, ready - staged, uploaded - ready, done - uploaded, heap.freeHeap, heap.maxAllocHeap);
+    }
+#endif
+    return true;
+  };
+
   const auto renderPlaneToBuffer = [&](const GfxRenderer::RenderMode mode, uint8_t* buffer) {
     renderer.setRenderMode(mode);
     // A complete scratch plane needs only one page traversal. The target is
@@ -195,8 +230,7 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
       }
     }
 
-    renderer.waitRefreshComplete();
-    refreshPending = false;
+    waitForBase();
     renderer.writeGrayscalePlaneStrip(true, lsbPlaneBuf.get(), 0, displayHeight);
     if (msbPlaneBuf) {
       renderer.writeGrayscalePlaneStrip(false, msbPlaneBuf.get(), 0, displayHeight);
@@ -217,10 +251,7 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
       renderer.writeGrayscalePlaneStrip(false, lsbPlaneBuf.get(), 0, displayHeight);
     }
 
-    renderer.setRenderMode(GfxRenderer::BW);
-    renderer.displayGrayBuffer();
-    renderer.cleanupGrayscaleWithFrameBuffer();
-    return true;
+    return finish(msbPlaneBuf ? "two" : (preRenderedMsbRows ? "one+strip" : "one"));
   }
 
   const size_t requiredScratchSize =
@@ -277,8 +308,7 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
       renderer.endStripTarget();
       firstStripPreRendered = true;
     }
-    renderer.waitRefreshComplete();
-    refreshPending = false;
+    waitForBase();
 #if defined(ENABLE_SERIAL_LOG) && defined(LOG_LEVEL) && LOG_LEVEL >= 2
     const auto internal = MemoryBudget::snapshot();
     const auto psram = MemoryBudget::psramSnapshot();
@@ -306,10 +336,7 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
       renderer.writeGrayscalePlaneStrip(true, scratch, y, rows);
       renderer.writeGrayscalePlaneStrip(false, msbStripBuf.get(), y, rows);
     }
-    renderer.setRenderMode(GfxRenderer::BW);
-    renderer.displayGrayBuffer();
-    renderer.cleanupGrayscaleWithFrameBuffer();
-    return true;
+    return finish("paired-strips");
   }
 
   const auto renderPlane = [&](const GfxRenderer::RenderMode mode, const bool lsbPlane) {
@@ -338,10 +365,7 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
   if (!renderPlane(GfxRenderer::GRAYSCALE_LSB, true) || !renderPlane(GfxRenderer::GRAYSCALE_MSB, false))
     return failedImageReplay();
 
-  renderer.setRenderMode(GfxRenderer::BW);
-  renderer.displayGrayBuffer();
-  renderer.cleanupGrayscaleWithFrameBuffer();
-  return true;
+  return finish("single-strips");
 }
 
 }  // namespace EpubGrayscale
