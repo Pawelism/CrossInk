@@ -22,4 +22,37 @@ inline uint32_t limitForPrefetch(uint32_t now, uint32_t lastRender, uint32_t wai
   return lastRender && until ? std::min(waitMs, until) : waitMs;
 }
 
+struct Candidate {
+  int spine;
+  int page;
+  int font;
+  uint32_t layout;
+  uint32_t generation;
+
+  bool operator==(const Candidate& other) const {
+    return spine == other.spine && page == other.page && font == other.font && layout == other.layout &&
+           generation == other.generation;
+  }
+};
+
+// Fixed storage for the last attempt. One delayed retry allows a transient
+// allocation to clear without polling the heap for the whole reading interval.
+class Prefetch {
+ public:
+  bool ready(const Candidate& candidate, uint32_t now) const {
+    return !(last == candidate) || (retry && !remaining(now, refusedAt, RETRY_MS));
+  }
+
+  void record(const Candidate& candidate, uint32_t now, bool lowMemory = false) {
+    retry = lowMemory && !(last == candidate);
+    last = candidate;
+    refusedAt = now;
+  }
+
+ private:
+  static constexpr uint32_t RETRY_MS = 2000;
+  Candidate last{-1, -1, 0, 0, 0};
+  uint32_t refusedAt = 0;
+  bool retry = false;
+};
 }  // namespace ReaderIdleSchedule

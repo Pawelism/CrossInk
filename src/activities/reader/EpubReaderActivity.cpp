@@ -3689,28 +3689,17 @@ void EpubReaderActivity::idlePrewarmNextPage() {
   }
 
   const int renderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
-  const uint32_t layoutSig = section->layoutSignature();
-  if (idlePrewarmSpine == currentSpineIndex && idlePrewarmPage == section->currentPage &&
-      idlePrewarmFontId == renderFontId && idlePrewarmLayoutSig == layoutSig) {
-    return;
-  }
-
   const int nextPage = section->currentPage + 1;
-  if (nextPage >= section->pageCount) {
-    idlePrewarmSpine = currentSpineIndex;
-    idlePrewarmPage = section->currentPage;
-    idlePrewarmFontId = renderFontId;
-    idlePrewarmLayoutSig = layoutSig;
-    return;
-  }
+  if (nextPage >= section->pageCount) return;
+  const ReaderIdleSchedule::Candidate candidate{currentSpineIndex, section->currentPage, renderFontId,
+                                                 section->layoutSignature(), cachedNeighborSectionGen};
+  const uint32_t now = millis();
+  if (!idlePrefetch.ready(candidate, now)) return;
 
   const bool isSdFont = renderer.isSdCardFont(renderFontId);
   const Page* existingNext = findCachedNeighborPage(currentSpineIndex, nextPage);
   if (existingNext) {
-    idlePrewarmSpine = currentSpineIndex;
-    idlePrewarmPage = section->currentPage;
-    idlePrewarmFontId = renderFontId;
-    idlePrewarmLayoutSig = layoutSig;
+    idlePrefetch.record(candidate, now);
     if (isSdFont) {
       const auto heap = MemoryBudget::snapshot();
       if (MemoryBudget::hasHeap(heap, IDLE_SD_FONT_PREWARM_MIN_FREE, IDLE_SD_FONT_PREWARM_MIN_MAX_ALLOC)) {
@@ -3733,6 +3722,7 @@ void EpubReaderActivity::idlePrewarmNextPage() {
   const uint32_t minMaxAlloc =
       psramHeapAvailable() ? IDLE_SD_FONT_PREWARM_MIN_MAX_ALLOC : NEIGHBOR_CACHE_PREFETCH_MIN_MAX_ALLOC;
   if (!MemoryBudget::hasHeap(heap, minFree, minMaxAlloc)) {
+    idlePrefetch.record(candidate, now, /*lowMemory=*/true);
     return;
   }
 
@@ -3751,10 +3741,7 @@ void EpubReaderActivity::idlePrewarmNextPage() {
       if (dt >= 1500) LOG_INF("SLOW", "idlePrewarm sp=%d next=%d dt=%lums", spine, next, dt);
     }
   } slowWatch{currentSpineIndex, nextPage};
-  idlePrewarmSpine = currentSpineIndex;
-  idlePrewarmPage = section->currentPage;
-  idlePrewarmFontId = renderFontId;
-  idlePrewarmLayoutSig = layoutSig;
+  idlePrefetch.record(candidate, now);
 
   Section::ReferenceTextInfo refText{};
   auto page = section->loadPage(nextPage, &refText);

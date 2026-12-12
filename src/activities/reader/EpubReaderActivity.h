@@ -232,10 +232,7 @@ class EpubReaderActivity final : public Activity {
   int idleTtfFont = 0;
   void idlePrewarmTtf(int fontId, FontCacheManager& manager);
 #endif
-  int idlePrewarmSpine = -1;
-  int idlePrewarmPage = -1;
-  int idlePrewarmFontId = 0;
-  uint32_t idlePrewarmLayoutSig = 0;
+  ReaderIdleSchedule::Prefetch idlePrefetch;
   // Heap-gated cache of deserialized neighbor pages (prev, current, next) to
   // eliminate SD reads on ordinary back/forward page flips without starving
   // the transient 52 KiB async grayscale plane on PSRAM-less C3 hardware.

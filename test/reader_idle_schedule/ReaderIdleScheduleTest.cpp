@@ -21,6 +21,24 @@ int main() {
   assert(autoTurnRemaining(6400, 100, 1400, 5000) == 0);
   assert(autoTurnRemaining(20, UINT32_MAX - 99, UINT32_MAX - 29, 100) == 50);
 
+  Prefetch prefetch;
+  const Candidate page{1, 7, 42, 123, 2};
+  assert(prefetch.ready(page, 1000));
+  prefetch.record(page, UINT32_MAX - 999, true);
+  assert(!prefetch.ready(page, 999));
+  assert(prefetch.ready(page, 1000));
+  prefetch.record(page, 1000, true);
+  assert(!prefetch.ready(page, 60000));
+  assert(prefetch.ready({2, 7, 42, 123, 2}, 1001));
+  assert(prefetch.ready({1, 8, 42, 123, 2}, 1001));
+  assert(prefetch.ready({1, 7, 43, 123, 2}, 1001));
+  assert(prefetch.ready({1, 7, 42, 124, 2}, 1001));
+  assert(prefetch.ready({1, 7, 42, 123, 3}, 1001));
+  prefetch.record({1, 8, 42, 123, 2}, 1002);
+  assert(prefetch.ready(page, 1003));
+  prefetch.record(page, 1003);
+  assert(!prefetch.ready(page, 60000));
+
   ButtonShortcutController shortcuts;
   shortcuts.toggleQuickLock(UINT32_MAX - 20, QuickLockTrigger::ShortPower);
   assert(shortcuts.quickLockWaitMs(10, 0, 500) == 500);
