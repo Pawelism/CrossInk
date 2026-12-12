@@ -1430,6 +1430,7 @@ void runSleepSync(const SleepSyncBook& book, [[maybe_unused]] bool preparingBook
 #endif
 
 static void sleepWithChargingPreparation(SleepRequest request) {
+  const unsigned long sleepStartMs = millis();
   const bool cableBoot = request.isCableBoot();
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   if (!cableBoot) APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
@@ -1462,10 +1463,12 @@ static void sleepWithChargingPreparation(SleepRequest request) {
   ChargingBookPreparation preparation;
   [[maybe_unused]] const bool monochromeSleepFrame = activityManager.goToSleep(
       request, prepare ? &preparation : nullptr, sleepSync, beforePreparation, /*deferQuickResumeDisplay=*/true);
+  const unsigned long afterExitMs = millis();
   trustedtime::note();
   // Reader exit may already have saved this state. Save after the sleep screen
   // appears, skipping an unchanged snapshot while still retrying failed saves.
   APP_STATE.saveToFile();
+  const unsigned long afterStateMs = millis();
 
   // Refreshes are synchronous; display.deepSleep() also finishes pending
   // display work and power-off, so an extra settle delay serves no purpose.
@@ -1477,6 +1480,7 @@ static void sleepWithChargingPreparation(SleepRequest request) {
       invalidateSleepFrameBuffer();
     }
   }
+  const unsigned long afterFrameMs = millis();
 
   if (halClock.isAvailable() && SETTINGS.shouldTrackReadingStats() && SETTINGS.autoBackupStats != 0) {
     ReadingStatsDateTime now;
@@ -1491,6 +1495,7 @@ static void sleepWithChargingPreparation(SleepRequest request) {
   // framebuffer or hold RenderLock, and still has access to mounted storage.
   if (sleepSync && !usbWakeRequested) runSleepSync(*sleepSync);
 #endif
+  const unsigned long afterSyncMs = millis();
 
   // Last chance to sample: startDeepSleep() cuts the SD rail on X3, so nothing
   // can be written again until the next wake.
@@ -1531,7 +1536,15 @@ static void sleepWithChargingPreparation(SleepRequest request) {
 
   // Storage is fully flushed and stopped: clear the "Entering sleep..." popup
   // and reveal the Quick Resume moon right before deep sleep begins.
+  const unsigned long afterSdStopMs = millis();
   activityManager.finishDeferredSleepDisplay();
+  const unsigned long afterMoonMs = millis();
+  if (afterMoonMs - sleepStartMs >= 1500UL) {
+    LOG_INF("SLOW", "sleep tot=%lu exit=%lu state=%lu frame=%lu sync=%lu sdStop=%lu moon=%lu",
+            afterMoonMs - sleepStartMs, afterExitMs - sleepStartMs, afterStateMs - afterExitMs,
+            afterFrameMs - afterStateMs, afterSyncMs - afterFrameMs, afterSdStopMs - afterSyncMs,
+            afterMoonMs - afterSdStopMs);
+  }
 #if FREEINK_DEVICE_PICCO
 #if CROSSINK_BATTERY_DIAG_LOG
   if (!logWhileUsb && !usbWakeRequested) usbWakeRequested = holdSleepWhileUsbPowered(monochromeSleepFrame);
