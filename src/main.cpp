@@ -2526,6 +2526,20 @@ void loop() {
     return;
   }
 
+  const auto waitForInput = [](const uint32_t timeoutMs) {
+#ifdef SIMULATOR
+    delay(timeoutMs);
+#else
+    if (gpio.waitForInput(timeoutMs)) powerManager.setPowerSaving(false);
+#endif
+  };
+  const auto canIdle = []() {
+    // Both input backends retain the last hold duration after release.
+    return millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS &&
+           !mappedInputManager.hasPendingActivity();
+  };
+  const uint32_t idleWaitMs = BoardConfig::isEegoA4() ? 200 : 500;
+
   if (buttonShortcutController.isQuickLocked()) {
 #ifdef SIMULATOR
     // Let this regression inject the slide-switch touch lock while Quick Lock
@@ -2586,6 +2600,11 @@ void loop() {
       lastActivityTime = millis();
     }
     mappedInputManager.clearInjectedReleases();
+    // Keep polling unlock holds and double taps promptly. Do not dispatch
+    // the locked activity or let a long wait extend the Quick Lock timeout.
+    const bool idle = canIdle() && !x4ProHomeKeyTapPending;
+    powerManager.setPowerSaving(idle);
+    waitForInput(buttonShortcutController.quickLockWaitMs(millis(), sleepTimeoutMs, idle ? idleWaitMs : 10));
     return;
   }
 
@@ -2715,15 +2734,6 @@ void loop() {
   // Add delay at the end of the loop to prevent tight spinning
   // When an activity requests skip loop delay (e.g., webserver running), use yield() for faster response
   // Otherwise, use longer delay to save power
-  const auto waitForInput = [](const uint32_t timeoutMs) {
-#ifdef SIMULATOR
-    delay(timeoutMs);
-#else
-    // Wake before decoding/debouncing input, without raising the idle clock
-    // or running the whole main loop more often while the device is untouched.
-    if (gpio.waitForInput(timeoutMs)) powerManager.setPowerSaving(false);
-#endif
-  };
   const uint8_t inputPollDelayMs = activityManager.inputPollDelayMs();
   bool skipLoopDelay = false;
   {

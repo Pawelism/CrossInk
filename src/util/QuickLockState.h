@@ -18,6 +18,13 @@ class QuickLockState {
     return locked_ && timeoutMs != 0U && static_cast<uint32_t>(nowMs - lockedAtMs_) >= timeoutMs;
   }
 
+  uint32_t limitWait(uint32_t nowMs, uint32_t timeoutMs, uint32_t waitMs) const {
+    if (!locked_ || timeoutMs == 0U) return waitMs;
+    const uint32_t elapsed = nowMs - lockedAtMs_;
+    if (elapsed >= timeoutMs) return 0;
+    return timeoutMs - elapsed < waitMs ? timeoutMs - elapsed : waitMs;
+  }
+
  private:
   bool locked_ = false;
   uint32_t lockedAtMs_ = 0U;

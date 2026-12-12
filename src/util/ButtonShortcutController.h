@@ -169,6 +169,9 @@ class ButtonShortcutController {
   bool shouldQuickLockSleep(uint32_t nowMs, uint32_t timeoutMs) const {
     return quickLockState_.shouldSleep(nowMs, timeoutMs);
   }
+  uint32_t quickLockWaitMs(uint32_t nowMs, uint32_t timeoutMs, uint32_t waitMs) const {
+    return quickLockState_.limitWait(nowMs, timeoutMs, waitMs);
+  }
 
  private:
   struct SideUnlockState {
