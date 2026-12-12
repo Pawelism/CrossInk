@@ -21,9 +21,10 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 
-# Reviewed upstream and patched bytes. A dependency upgrade requires re-review.
+# Reviewed upstream and patched bytes with LF endings. A dependency upgrade requires re-review.
 PATCHES = (
     ("0001-invalidate-failed-cache-fill.patch", "src/common/FsCache.cpp",
      "ba4f99dd660c7c6a747b20abcf11354379aa689115d1ee1ad1cf9577706a67bb",
@@ -32,16 +33,16 @@ PATCHES = (
      "7889975cad262158e1623c873730210c41c55c2198830d668952b82e588ff7cc",
      "32104db82acc857b70c7fe20740afbffa9f7dee0a7c685c106febfa989fdbe77"),
     ("0003-fat32-fsinfo-and-recent-free-cache-header.patch", "src/FatLib/FatPartition.h",
-     "0b690cf645d6191fb8671f53abb6c81adb58cc3041053012dc6e48bcdd5cece5",
-     "885078f77ee1621ab7fa2300ddcaa7d267b618bef1180c2200dfb47d0284ea5a"),
+     "fb91c81beac2779a0d4b08e886a5fefdf8062b8ad422ccec4e178ae4e88b72e5",
+     "1e096cc04f4907c93a07db7c469beda94955773cefc255431157a2805208b2fe"),
     ("0004-fat32-fsinfo-and-recent-free-cache.patch", "src/FatLib/FatPartition.cpp",
-     "30a3cda8dbd777016ea4b4844f3314e8a0d753fab340b7de1696cc2c626d0141",
-     "9c4218b464cf46706883a2f39921fa568fd216cb41e62fa53313c1c68f02c032"),
+     "36163b3dc4ee985da9a6c6fb99b635fb5b63255d35fa5b3ccc1778db1534c0fe",
+     "c6c7e584e8a0c3c1fe2707ae2cd5b0354428b15e53dffcdda89e48ad1be3fd72"),
 )
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def lf_bytes(path):
+    return path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def is_within(path, root):
@@ -67,32 +68,38 @@ def apply_patches(project_dir, dependency_dir):
     if "version=2.3.1" not in properties.read_text().splitlines():
         raise RuntimeError("SdFat patches require version 2.3.1")
 
-    # Archive dependencies must not discover the enclosing application Git repo.
+    # Git checkouts and registry archives can use different line endings.
+    # Verify both directions on temporary LF copies before touching the dependency.
     process_env = {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR", "LANG") if key in os.environ}
-    process_env.update(GIT_CEILING_DIRECTORIES=str(dependency.parent),
-                       GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    process_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     pending = []
-    for name, relative, upstream, patched in PATCHES:
-        target = dependency / relative
-        current = digest(target)
-        if current not in (upstream, patched):
-            raise RuntimeError("Unrecognized SdFat source: " + relative)
-        patch = project / "scripts" / "sdfat_patches" / name
-        # Validate the entire set before changing any dependency files.
-        command = ["git", "apply", "--check"]
-        if current == patched:
-            command.append("--reverse")
-        result = subprocess.run(command + [str(patch)], cwd=dependency,
-                                env=process_env, capture_output=True, text=True)
-        if result.returncode:
-            raise RuntimeError("SdFat patch does not apply: " + name + "\n" + result.stderr)
-        if current == upstream:
-            pending.append((patch, target, patched))
-    for patch, target, expected in pending:
-        subprocess.run(["git", "apply", str(patch)], cwd=dependency, env=process_env, check=True)
-        if digest(target) != expected:
-            raise RuntimeError("Unexpected patched SdFat source: " + target.name)
-        print("Applied SdFat patch: " + patch.name)
+    with tempfile.TemporaryDirectory(prefix="sdfat-check-") as work:
+        process_env["GIT_CEILING_DIRECTORIES"] = str(Path(work).parent)
+        for name, relative, upstream, patched in PATCHES:
+            target = dependency / relative
+            source = lf_bytes(target)
+            current = hashlib.sha256(source).hexdigest()
+            if current not in (upstream, patched):
+                raise RuntimeError("Unrecognized SdFat source: " + relative)
+            copy = Path(work) / relative
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(source)
+            patch = project / "scripts" / "sdfat_patches" / name
+            command = ["git", "apply", "--no-index"]
+            if current == patched:
+                command.append("--reverse")
+            result = subprocess.run(command, cwd=work, input=lf_bytes(patch), env=process_env, capture_output=True)
+            if result.returncode:
+                raise RuntimeError("SdFat patch does not apply: " + name + "\n" + result.stderr.decode(errors="replace"))
+            output = copy.read_bytes()
+            expected = upstream if current == patched else patched
+            if hashlib.sha256(output).hexdigest() != expected:
+                raise RuntimeError("Unexpected SdFat patch result: " + relative)
+            if current == upstream:
+                pending.append((name, target, output))
+    for name, target, output in pending:
+        target.write_bytes(output)
+        print("Applied SdFat patch: " + name)
 
 
 def patch_selected_dependency(env):

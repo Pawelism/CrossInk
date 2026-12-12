@@ -36,6 +36,20 @@ def run(source):
         timestamps = [p.stat().st_mtime_ns for p in paths]
         patch.apply_patches(project, dependency)
         assert timestamps == [p.stat().st_mtime_ns for p in paths], "Reapplied patch rewrote files"
+        # A Git checkout may have CRLF in the source, the patch or both.
+        expected = [patch.lf_bytes(p) for p in paths]
+        for i, (name, relative, _, _) in enumerate(patch.PATCHES):
+            target = dependency / relative
+            diff = project / "scripts/sdfat_patches" / name
+            target.write_bytes(patch.lf_bytes(source / relative).replace(b"\n", b"\r\n"))
+            if i % 2:
+                diff.write_bytes(patch.lf_bytes(diff).replace(b"\n", b"\r\n"))
+        patch.apply_patches(project, dependency)
+        assert [p.read_bytes() for p in paths] == expected
+        paths[-1].write_bytes(expected[-1].replace(b"\n", b"\r\n"))
+        before = paths[-1].read_bytes()
+        patch.apply_patches(project, dependency)
+        assert paths[-1].read_bytes() == before, "Already patched CRLF source changed"
         # Shim only the transport selector; compile FsCache and its interfaces unchanged.
         stub = project / "stubs/SdCard"
         stub.mkdir(parents=True)
