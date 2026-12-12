@@ -383,7 +383,7 @@ TEST_F(EpubGrayscaleTest, ScratchAllocationKeepsFullPlanesInPsramAndFallsBackToS
   }
 }
 
-TEST_F(EpubGrayscaleTest, RetainedEegoPlaneReusesStorageAndPreservesPixelsWithoutAllocations) {
+TEST_F(EpubGrayscaleTest, RetainedEegoPlaneReusesStorageAndReleasesOptionalCompanion) {
   fakeheap::reset(true);
   size_t size = 0;
   bool inPsram = false;
@@ -391,25 +391,30 @@ TEST_F(EpubGrayscaleTest, RetainedEegoPlaneReusesStorageAndPreservesPixelsWithou
   ASSERT_TRUE(scratch);
   ASSERT_EQ(size, 52992u);
   const auto attempts = fakeheap::external.attempts;
+  const auto freeWithScratch = fakeheap::external.free;
   for (int turn = 0; turn < 3; ++turn) {
+    // The existing paired path can fall back to two visits under pressure.
+    if (turn == 1) fakeheap::external.failOnAttempt = attempts + 2;
     GfxRenderer r(768, 552);
     Page page;
     const auto live = r.bw;
     ASSERT_TRUE(EpubGrayscale::runTiledGrayscalePass(r, page, 1, 0, 0, true, true, false, scratch.get(), size, false));
-    EXPECT_EQ(page.allVisits, 2);
+    EXPECT_EQ(page.allVisits, turn == 1 ? 2 : 1);
     EXPECT_EQ(r.bw, live);
     EXPECT_EQ(r.events, (std::vector<std::string>{"lsb", "msb", "gray", "cleanup"}));
-    EXPECT_EQ(fakeheap::external.attempts, attempts);
+    EXPECT_EQ(fakeheap::external.attempts, attempts + turn + 1);
+    EXPECT_EQ(fakeheap::external.free, freeWithScratch);
     EXPECT_EQ(fakeheap::internal.attempts, 0u);
   }
 }
 
 TEST_F(EpubGrayscaleTest, DisabledImageGrayscaleNeverVisitsImagesWithTextAaOrWithoutIt) {
   for (bool text : {false, true}) {
-    for (int path = 0; path < 4; ++path) {
-      fakeheap::reset(path != 0);
+    for (int path = 0; path < 5; ++path) {
+      fakeheap::reset(path != 0 && path != 4);
       if (path == 1) fakeheap::external.failOnAttempt = 1;
       if (path == 2) fakeheap::external.failOnAttempt = 2;
+      if (path == 4) fakeheap::internal.free = fakeheap::internal.largest = 8192;
       GfxRenderer r;
       ImageBlock image("disabled.jpg", "", 21, 23);
       Page page;
@@ -420,10 +425,11 @@ TEST_F(EpubGrayscaleTest, DisabledImageGrayscaleNeverVisitsImagesWithTextAaOrWit
                                                      scratch.size(), path != 0),
                 text);
       EXPECT_EQ(page.imageVisits, 0);
-      // Disabled images are never visited; when both PSRAM masks fit, the
-      // allowed text-only overlay needs just one traversal.
-      const int expectedTextVisits = path < 2 ? 14 : path == 2 ? 2 : 1;
-      EXPECT_EQ(page.allVisits, text ? expectedTextVisits : 0);
+      // Paired strips (sync, async), one plane plus MSB prefix/remainder,
+      // two full planes together, and separate low-memory strips.
+      constexpr int visits[] = {7, 7, 3, 1, 14};
+      EXPECT_EQ(page.allVisits, text ? visits[path] : 0);
+      EXPECT_EQ(std::count(r.events.begin(), r.events.end(), "wait"), text && path != 0 ? 1 : 0);
       EXPECT_EQ(r.bw, live);
       EXPECT_EQ(r.mode, GfxRenderer::BW);
       EXPECT_FALSE(r.active);

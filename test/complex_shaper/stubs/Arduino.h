@@ -5,7 +5,9 @@
 // Host stand-in for the Arduino ESP object: no heap pressure, except that a
 // test can make one getFreeHeap() call report an empty heap, which refuses
 // exactly that shaper allocation, or every call while `empty` is set.
-struct EspHostStub {
+// The display tests link this alongside memory_policy's different ESP stub.
+// Keep their inline heap accessors distinct even without compiler inlining.
+struct ShaperEspHostStub {
   int64_t emptyAtCall = -1;
   int64_t freeHeapCalls = 0;
   bool empty = false;
@@ -15,7 +17,7 @@ struct EspHostStub {
   uint32_t getMaxAllocHeap() const { return empty ? 0 : maxAlloc; }
 };
 
-inline EspHostStub ESP;
+inline ShaperEspHostStub ESP;
 
 // The clock only moves when a test advances it.
 inline unsigned long hostMillis = 0;

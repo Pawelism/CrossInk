@@ -69,6 +69,7 @@ class HalDisplay {
   bool supportsAsyncRefresh() const { return true; }
   bool supportsDeferredGrayscaleBase() const { return false; }
   bool displayGrayscaleBaseAsync(RefreshMode) { return false; }
+  bool preconditionGrayscaleAsync() { return false; }
   void copyGrayscaleBuffers(const uint8_t*, const uint8_t*) {}
   bool supportsAsyncGrayscaleBase() const { return true; }
   void displayGrayscaleBase(RefreshMode, bool) { refreshHints.push_back(readerRefresh); }

@@ -78,7 +78,10 @@ class GfxRenderer {
     rows = count;
   }
   void beginGrayPairTarget(uint8_t* low, uint8_t* high) {
-    beginStripTarget(low, 0, height);
+    beginGrayPairStripTarget(low, high, 0, height);
+  }
+  void beginGrayPairStripTarget(uint8_t* low, uint8_t* high, int y, int count) {
+    beginStripTarget(low, y, count);
     pairedTarget = high;
   }
   void endStripTarget() {
