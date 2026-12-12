@@ -5,6 +5,15 @@ All POD fields are written in the ESP32 little-endian representation used by
 `Serialization.h`; strings are length-prefixed UTF-8 unless a format notes a
 fixed-size char buffer.
 
+## Quick Resume frame
+
+`/.crosspoint/sleep_frame.bin` contains the device's raw monochrome framebuffer
+followed by an eight-byte ASCII trailer. Version 1 uses `QRFRAME1` for a saved
+frame and `QRINVAL0` for a consumed slot. The file stays allocated between
+sleeps. Loading requires the exact current framebuffer size plus eight bytes
+and the valid trailer. Legacy raw files and mismatched sizes require a redraw.
+The trailer marks state only and provides no checksum for the pixel data.
+
 ## Server reading streak
 
 `/.crosspoint/server_streak_<source>.bin` caches the combined CrossPoint Sync

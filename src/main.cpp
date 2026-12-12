@@ -1074,25 +1074,96 @@ bool handleX4ProHomeKeyShortcuts() {
 }
 }  // namespace
 constexpr char SLEEP_FRAME_FILE[] = "/.crosspoint/sleep_frame.bin";
+constexpr size_t SLEEP_FRAME_TRAILER_SIZE = 8;
+constexpr uint8_t SLEEP_FRAME_MAGIC[SLEEP_FRAME_TRAILER_SIZE] = {'Q', 'R', 'F', 'R', 'A', 'M', 'E', '1'};
+constexpr uint8_t SLEEP_FRAME_INVALID[SLEEP_FRAME_TRAILER_SIZE] = {'Q', 'R', 'I', 'N', 'V', 'A', 'L', '0'};
+
+// Invalidate the sleep frame in place (1-sector trailer overwrite) so its
+// clusters stay pre-allocated across wake/sleep cycles instead of freeing and
+// reallocating 52 KiB in FAT32 on every sleep.
+static void invalidateSleepFrameBuffer() {
+  if (!Storage.exists(SLEEP_FRAME_FILE)) return;
+  HalFile file = Storage.open(SLEEP_FRAME_FILE, O_RDWR);
+  if (file) {
+    const size_t sz = file.fileSize();
+    if (sz >= SLEEP_FRAME_TRAILER_SIZE) {
+      const bool ok = file.seekSet(sz - SLEEP_FRAME_TRAILER_SIZE) &&
+                      file.write(SLEEP_FRAME_INVALID, SLEEP_FRAME_TRAILER_SIZE) == SLEEP_FRAME_TRAILER_SIZE &&
+                      file.sync();
+      const bool closed = file.close();
+      if (ok && closed) return;
+    } else {
+      file.close();
+    }
+  }
+  Storage.remove(SLEEP_FRAME_FILE);
+}
+
+static bool hasValidSleepFrameFile() {
+  if (!Storage.exists(SLEEP_FRAME_FILE)) return false;
+  HalFile file;
+  if (!Storage.openFileForRead("SLP", SLEEP_FRAME_FILE, file)) return false;
+  const size_t sz = file.fileSize();
+  uint8_t trailer[SLEEP_FRAME_TRAILER_SIZE]{};
+  const bool valid = sz > SLEEP_FRAME_TRAILER_SIZE && file.seekSet(sz - SLEEP_FRAME_TRAILER_SIZE) &&
+                     file.read(trailer, SLEEP_FRAME_TRAILER_SIZE) == static_cast<int>(SLEEP_FRAME_TRAILER_SIZE) &&
+                     memcmp(trailer, SLEEP_FRAME_MAGIC, SLEEP_FRAME_TRAILER_SIZE) == 0;
+  file.close();
+  return valid;
+}
 
 static void saveSleepFrameBuffer() {
-  HalFile file;
-  if (!Storage.openFileForWrite("SLP", SLEEP_FRAME_FILE, file)) return;
-  file.write(renderer.getFrameBuffer(), renderer.getBufferSize());
-  file.close();
+  const size_t bufferSize = renderer.getBufferSize();
+  const size_t expectedFileSize = bufferSize + SLEEP_FRAME_TRAILER_SIZE;
+  HalFile file = Storage.open(SLEEP_FRAME_FILE, O_RDWR | O_CREAT);
+  if (!file) return;
+  const size_t existingSize = file.fileSize();
+  if (existingSize != 0 && existingSize != expectedFileSize) {
+    // Upgrade legacy raw sleep_frame.bin or recover from a truncated file.
+    file.close();
+    Storage.remove(SLEEP_FRAME_FILE);
+    file = Storage.open(SLEEP_FRAME_FILE, O_RDWR | O_CREAT);
+    if (!file) return;
+  }
+  // Write the framebuffer first and the valid magic trailer last so a torn
+  // write before completion cannot pass preflight on the next wake.
+  const bool ok = file.seekSet(0) && file.write(renderer.getFrameBuffer(), bufferSize) == bufferSize &&
+                  file.write(SLEEP_FRAME_MAGIC, SLEEP_FRAME_TRAILER_SIZE) == SLEEP_FRAME_TRAILER_SIZE && file.sync();
+  const bool closed = file.close();
+  if (!ok || !closed) {
+    invalidateSleepFrameBuffer();
+  }
 }
 
 static bool loadSleepFrameBuffer(bool consume = true) {
-  HalFile file;
-  if (!Storage.openFileForRead("SLP", SLEEP_FRAME_FILE, file)) return false;
+  if (!Storage.exists(SLEEP_FRAME_FILE)) return false;
+  HalFile file = Storage.open(SLEEP_FRAME_FILE, consume ? O_RDWR : O_RDONLY);
+  if (!file) return false;
   const size_t bufferSize = display.getBufferSize();
-  const size_t bytesRead = file.read(display.getFrameBuffer(), bufferSize);
-  file.close();
-  if (bytesRead != bufferSize) {
-    Storage.remove(SLEEP_FRAME_FILE);
+  uint8_t trailer[SLEEP_FRAME_TRAILER_SIZE]{};
+  const bool valid = file.fileSize() == bufferSize + SLEEP_FRAME_TRAILER_SIZE &&
+                     file.read(display.getFrameBuffer(), bufferSize) == static_cast<int>(bufferSize) &&
+                     file.read(trailer, SLEEP_FRAME_TRAILER_SIZE) == static_cast<int>(SLEEP_FRAME_TRAILER_SIZE) &&
+                     memcmp(trailer, SLEEP_FRAME_MAGIC, SLEEP_FRAME_TRAILER_SIZE) == 0;
+  if (!valid) {
+    const size_t actualSize = file.fileSize();
+    file.close();
+    if (actualSize != bufferSize + SLEEP_FRAME_TRAILER_SIZE) {
+      Storage.remove(SLEEP_FRAME_FILE);
+    }
     return false;
   }
-  if (consume) Storage.remove(SLEEP_FRAME_FILE);
+  if (consume) {
+    const bool invalidated = file.seekSet(bufferSize) &&
+                             file.write(SLEEP_FRAME_INVALID, SLEEP_FRAME_TRAILER_SIZE) == SLEEP_FRAME_TRAILER_SIZE &&
+                             file.sync();
+    const bool closed = file.close();
+    if (!invalidated || !closed) {
+      Storage.remove(SLEEP_FRAME_FILE);
+    }
+  } else {
+    file.close();
+  }
   return true;
 }
 
@@ -1102,7 +1173,7 @@ static bool preflightSleepFrameBuffer() {
   HalFile file;
   if (!Storage.openFileForRead("SLP", SLEEP_FRAME_FILE, file)) {
     LOG_ERR("SLP", "Failed to open Quick Resume frame for preflight");
-    Storage.remove(SLEEP_FRAME_FILE);
+    invalidateSleepFrameBuffer();
     return false;
   }
 
@@ -1114,11 +1185,21 @@ static bool preflightSleepFrameBuffer() {
   const size_t expectedSize = EInkDisplay::X3_BUFFER_SIZE;
 #endif
   const size_t actualSize = file.fileSize();
+  uint8_t trailer[SLEEP_FRAME_TRAILER_SIZE]{};
+  const bool trailerOk = actualSize == expectedSize + SLEEP_FRAME_TRAILER_SIZE && file.seekSet(expectedSize) &&
+                         file.read(trailer, SLEEP_FRAME_TRAILER_SIZE) == static_cast<int>(SLEEP_FRAME_TRAILER_SIZE);
   file.close();
-  if (SleepWakePolicy::hasValidSavedFrame(true, actualSize, expectedSize)) return true;
+  if (trailerOk && memcmp(trailer, SLEEP_FRAME_MAGIC, SLEEP_FRAME_TRAILER_SIZE) == 0 &&
+      SleepWakePolicy::hasValidSavedFrame(true, expectedSize, expectedSize)) {
+    return true;
+  }
+  // An already-consumed in-place slot (SLEEP_FRAME_INVALID) is expected on non-Quick-Resume boots.
+  if (trailerOk && memcmp(trailer, SLEEP_FRAME_INVALID, SLEEP_FRAME_TRAILER_SIZE) == 0) {
+    return false;
+  }
 
-  LOG_ERR("SLP", "Invalid Quick Resume frame: expected=%u actual=%u", static_cast<unsigned>(expectedSize),
-          static_cast<unsigned>(actualSize));
+  LOG_ERR("SLP", "Invalid Quick Resume frame: expected=%u actual=%u",
+          static_cast<unsigned>(expectedSize + SLEEP_FRAME_TRAILER_SIZE), static_cast<unsigned>(actualSize));
   Storage.remove(SLEEP_FRAME_FILE);
   return false;
 }
@@ -1374,7 +1455,7 @@ static void sleepWithChargingPreparation(SleepRequest request) {
   } else if (!cableBoot) {
     if (Storage.exists(SLEEP_FRAME_FILE)) {
       // A stale Quick Resume frame must not replace the selected sleep screen during wake.
-      Storage.remove(SLEEP_FRAME_FILE);
+      invalidateSleepFrameBuffer();
     }
   }
 
@@ -1879,7 +1960,7 @@ void setup() {
     setupDisplayAndFonts(true, true, true);
     SleepRequest request{.trigger = SleepTrigger::CableBoot};
 #if FREEINK_DEVICE_PICCO
-    request.hasSavedPage = Storage.exists(SLEEP_FRAME_FILE) && loadSleepFrameBuffer(/*consume=*/false);
+    request.hasSavedPage = loadSleepFrameBuffer(/*consume=*/false);
 #endif
     sleepWithChargingPreparation(request);
     return;
@@ -1925,7 +2006,7 @@ void setup() {
 #endif
   const bool hasValidSleepFrame = resume == BootResume::SplashlessWake && isX3 && preflightSleepFrameBuffer();
   const bool shouldRestoreSleepFrame =
-      resume == BootResume::SplashlessWake && (isX3 ? hasValidSleepFrame : Storage.exists(SLEEP_FRAME_FILE));
+      resume == BootResume::SplashlessWake && (isX3 ? hasValidSleepFrame : hasValidSleepFrameFile());
   // On UC8253 X3 Quick Resume wake with a preflight-verified sleep frame,
   // cleanupGrayscaleWithFrameBuffer() immediately overwrites both DTM2 and DTM1
   // below, so skip the redundant 104 KB white-fill inside initController().
@@ -1982,7 +2063,7 @@ void setup() {
         // setup. Do one clean, device-specific recovery rather than painting
         // differentially against an invalid controller baseline.
         LOG_ERR("BOOT", "Quick Resume frame load failed; rebuilding X3 display baseline");
-        Storage.remove(SLEEP_FRAME_FILE);
+        invalidateSleepFrameBuffer();
         renderer.clearScreen();
         renderer.displayBuffer(HalDisplay::HALF_REFRESH);
         x3WakeNeedsRefresh = false;
