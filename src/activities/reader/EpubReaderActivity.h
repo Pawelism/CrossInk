@@ -35,6 +35,7 @@
 #include "ManualPageTurnQueue.h"
 #include "PluginReaderEvents.h"
 #include "ReaderButtonShortcuts.h"
+#include "ReaderIdleSchedule.h"
 #include "ReaderProgressSaveDebouncer.h"
 #include "ReadingSessionJournal.h"
 #include "ReadingSessionStats.h"
@@ -726,6 +727,7 @@ class EpubReaderActivity final : public Activity {
     return true;
   }
   bool preventAutoSleep() override { return automaticPageTurnActive; }
+  uint32_t limitIdleWait(uint32_t now, uint32_t waitMs) const;
   // Caller holds RenderLock. Distant partial-cache replay on PSRAM is optional idle work.
   bool sectionBuildNeedsFastTick() const {
     return section && section->isBuilding() &&

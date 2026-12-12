@@ -154,7 +154,6 @@ constexpr unsigned long RENDER_MODE_TOAST_MS = 1500UL;
 constexpr unsigned long MIN_MANUAL_PAGE_TURN_GAP_MS = 80UL;
 // Shared dwell time for the transient bookmark/completed/tilt confirmations.
 constexpr unsigned long TRANSIENT_FEEDBACK_MS = 1000UL;
-constexpr unsigned long IDLE_NEXT_PAGE_PREFETCH_DELAY_MS = 250UL;
 constexpr unsigned long IDLE_CHAPTER_START_MS = 800UL;
 constexpr unsigned long IDLE_CHAPTER_SLICE_GAP_MS = 150UL;
 constexpr uint16_t NEXT_CHAPTER_PREFETCH_PAGES = 3;
@@ -3658,6 +3657,18 @@ void EpubReaderActivity::storeCachedNeighborPage(const int spineIndex, const int
   slot.lastUsedSeq = ++cachedNeighborPageSeq;
 }
 
+uint32_t EpubReaderActivity::limitIdleWait(const uint32_t now, const uint32_t waitMs) const {
+  if (automaticPageTurnActive) {
+    const uint32_t until = ReaderIdleSchedule::autoTurnRemaining(now, lastPageTurnTime, lastRenderCompleteMs,
+                                                                pageTurnDuration.load());
+    // A turn can become due between loop() and this check, or be blocked by a menu.
+    return std::min(waitMs, until ? until : static_cast<uint32_t>(inputPollDelayMs()));
+  }
+  if (!section || section->isBuilding() || nextChapterBuild || activeFootnotePreview ||
+      section->currentPage + 1 >= section->pageCount) return waitMs;
+  return ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, waitMs);
+}
+
 void EpubReaderActivity::idlePrewarmNextPage() {
   RenderLock lock(*this, RenderLock::Mode::Try);
   if (!lock.ownsLock() || nextChapterBuild) return;
@@ -3673,7 +3684,7 @@ void EpubReaderActivity::idlePrewarmNextPage() {
   if (!section || section->isBuilding() || activeFootnotePreview || automaticPageTurnActive ||
       !renderer.hasFrameBuffer() || pageBufferStale.load(std::memory_order_relaxed) ||
       pendingManualPageTurns.hasPending() || mappedInput.hasPendingActivity() || readerInputWakePending() ||
-      lastRenderCompleteMs == 0 || (millis() - lastRenderCompleteMs) < IDLE_NEXT_PAGE_PREFETCH_DELAY_MS) {
+      lastRenderCompleteMs == 0 || (millis() - lastRenderCompleteMs) < ReaderIdleSchedule::PREFETCH_DELAY_MS) {
     return;
   }
 

@@ -1,0 +1,4 @@
+add_executable(ReaderIdleScheduleTest ReaderIdleScheduleTest.cpp)
+target_link_libraries(ReaderIdleScheduleTest PRIVATE crosspoint_test_common)
+target_compile_options(ReaderIdleScheduleTest PRIVATE -UNDEBUG)
+add_test(NAME ReaderIdleScheduleTest COMMAND ReaderIdleScheduleTest)

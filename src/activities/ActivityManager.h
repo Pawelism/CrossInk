@@ -239,6 +239,7 @@ class ActivityManager {
   void popActivity();
 
   bool preventAutoSleep() const;
+  bool isEpubReaderActive() const;
   bool requiresExclusiveStorageLoop() const;
   // The active activity has an open modal that owns all global shortcuts and
   // gestures until it is dismissed.
@@ -272,6 +273,8 @@ class ActivityManager {
   void notifyUserInput();
   bool skipLoopDelay() const;
   uint8_t inputPollDelayMs() const;
+  // Called on the main task with RenderLock held.
+  uint32_t limitIdleWait(uint32_t now, uint32_t waitMs) const;
   std::string getCurrentBookPath() const;
   ScreenshotInfo getScreenshotInfo() const;
 

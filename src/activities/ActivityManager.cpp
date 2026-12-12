@@ -1372,6 +1372,13 @@ void ActivityManager::popActivity() {
 
 bool ActivityManager::preventAutoSleep() const { return currentActivity && currentActivity->preventAutoSleep(); }
 
+bool ActivityManager::isEpubReaderActive() const { return currentActivity && currentActivity->isEpubReaderActivity(); }
+
+uint32_t ActivityManager::limitIdleWait(uint32_t now, uint32_t waitMs) const {
+  if (!isEpubReaderActive() || pendingAction != PendingAction::None) return waitMs;
+  return static_cast<const EpubReaderActivity&>(*currentActivity).limitIdleWait(now, waitMs);
+}
+
 bool ActivityManager::requiresExclusiveStorageLoop() const {
   return currentActivity && currentActivity->requiresExclusiveStorageLoop();
 }

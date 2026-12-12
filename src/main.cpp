@@ -2538,7 +2538,9 @@ void loop() {
     return millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS &&
            !mappedInputManager.hasPendingActivity();
   };
-  const uint32_t idleWaitMs = BoardConfig::isEegoA4() ? 200 : 500;
+  // The A4's GSLX680 is polled, not an input-wake source, so keep a 16 ms wait
+  // to avoid missing short capacitive Home taps.
+  const uint32_t idleWaitMs = BoardConfig::isEegoA4() ? 16 : 500;
 
   if (buttonShortcutController.isQuickLocked()) {
 #ifdef SIMULATOR
@@ -2736,6 +2738,8 @@ void loop() {
   // Otherwise, use longer delay to save power
   const uint8_t inputPollDelayMs = activityManager.inputPollDelayMs();
   bool skipLoopDelay = false;
+  uint32_t waitMs = inputPollDelayMs;
+  const bool idle = canIdle();
   {
     // Reader scheduling inspects state also owned by the render task. Never wait
     // here: the input loop must stay available while a page is being rendered.
@@ -2746,29 +2750,17 @@ void loop() {
       return;
     }
     skipLoopDelay = activityManager.skipLoopDelay();
+    if (!skipLoopDelay && idle) {
+      const bool tiltActive = halTiltSensor.isAvailable() && SETTINGS.tiltPageTurn != CrossPointTiltPageTurn::TILT_OFF &&
+                              activityManager.isReaderActivity();
+      waitMs = activityManager.limitIdleWait(millis(), tiltActive ? std::min<uint32_t>(50, idleWaitMs) : idleWaitMs);
+    }
   }
   if (skipLoopDelay) {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
-    const bool buttonHeld = gpio.getHeldTime() > 0 || gpio.getPowerButtonHeldTime() > 0;
-    const bool tiltActive = halTiltSensor.isAvailable() &&
-                            SETTINGS.tiltPageTurn != CrossPointTiltPageTurn::TILT_OFF &&
-                            activityManager.isReaderActivity() && !buttonShortcutController.isQuickLocked();
-    if (!buttonHeld && millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
-      // If we've been inactive for a while, increase the delay to save power
-      powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
-#if FREEINK_DEVICE_EEGO_A4
-      // The A4's GSLX680 is polled, not an input-wake source. A short
-      // capacitive Home tap can start and end inside a longer wait.
-      waitForInput(16);
-#else
-      // InputWake wakes immediately on any hardware button event via semaphore.
-      waitForInput(tiltActive ? 50 : 500);
-#endif
-    } else {
-      // Short delay to prevent tight loop while still being responsive
-      waitForInput(inputPollDelayMs);
-    }
+    if (idle) powerManager.setPowerSaving(true);
+    waitForInput(waitMs);
   }
 }

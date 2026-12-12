@@ -1,0 +1,48 @@
+#include <cassert>
+#include <cstdint>
+
+#include "lib/hal/ButtonInputBuffer.h"
+#include "src/activities/reader/ReaderIdleSchedule.h"
+#include "src/util/ButtonShortcutController.h"
+
+int main() {
+  using namespace ReaderIdleSchedule;
+  // The CPU idle threshold can already have elapsed when a long render finishes.
+  assert(limitForPrefetch(1000, 1000, 500) == 250);
+  assert(limitForPrefetch(1001, 1000, 50) == 50);
+  assert(limitForPrefetch(1249, 1000, 500) == 1);
+  assert(limitForPrefetch(1250, 1000, 500) == 500);
+  assert(limitForPrefetch(40, 0, 500) == 500);
+  assert(limitForPrefetch(20, UINT32_MAX - 29, 500) == 200);
+
+  // Both the previous turn and the completed paint must get a full dwell.
+  assert(autoTurnRemaining(1500, 100, 1400, 5000) == 4900);
+  assert(autoTurnRemaining(1500, 1400, 100, 5000) == 4900);
+  assert(autoTurnRemaining(6400, 100, 1400, 5000) == 0);
+  assert(autoTurnRemaining(20, UINT32_MAX - 99, UINT32_MAX - 29, 100) == 50);
+
+  ButtonShortcutController shortcuts;
+  shortcuts.toggleQuickLock(UINT32_MAX - 20, QuickLockTrigger::ShortPower);
+  assert(shortcuts.quickLockWaitMs(10, 0, 500) == 500);
+  assert(shortcuts.quickLockWaitMs(10, 40, 500) == 9);
+  assert(shortcuts.quickLockWaitMs(10, 40, 5) == 5);
+  assert(shortcuts.quickLockWaitMs(19, 40, 500) == 0);
+  assert(shortcuts.shouldQuickLockSleep(19, 40));
+
+  // A settled release still reports its duration. Only live state can
+  // determine whether the user is still holding a button.
+  ButtonInputBuffer buttons;
+  buttons.reset(0, 0);
+  for (uint8_t key : {uint8_t{1}, ButtonInputBuffer::POWER_MASK}) {
+    buttons.reset(0, 0);
+    buttons.sample(key, 1);
+    buttons.sample(key, 10);
+    assert(buttons.take(10).state == key);
+    buttons.sample(0, 50);
+    buttons.sample(0, 65);
+    assert(buttons.take(65).released == key);
+    const auto idle = buttons.take(1500);
+    assert(idle.heldMs > 0 && !idle.state && !buttons.held() && !buttons.pending());
+    if (key == ButtonInputBuffer::POWER_MASK) assert(idle.powerHeldMs > 0);
+  }
+}
