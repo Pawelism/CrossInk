@@ -2419,10 +2419,10 @@ void loop() {
       }
     }
   }
-  if (!buttonShortcutController.isQuickLocked()) {
-    halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.tiltPageTurnDirection, SETTINGS.orientation,
-                         activityManager.isReaderActivity(), SETTINGS.tiltSensitivity);
-  }
+  // Let the tilt state machine put an already-awake IMU into standby on lock.
+  halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.tiltPageTurnDirection, SETTINGS.orientation,
+                       !buttonShortcutController.isQuickLocked() && activityManager.isReaderActivity(),
+                       SETTINGS.tiltSensitivity);
 
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
 
