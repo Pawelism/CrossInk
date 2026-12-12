@@ -218,7 +218,17 @@ void HalGPIO::update() {
 
   usbStateChanged = false;
   const unsigned long now = millis();
-  if (wasAnyPressed() || wasAnyReleased() || getHeldTime() > 0 || getPowerButtonHeldTime() > 0) {
+  // Hold durations survive release. Only actual edges and held keys keep
+  // the gauge on the short polling interval.
+  bool active = wasAnyPressed() || wasAnyReleased();
+  if (deviceIsX3() && !active) {
+    if (InputWake::capturing()) {
+      active = buttonFrame.state != 0;
+    } else {
+      for (uint8_t key = BTN_BACK; key <= BTN_POWER && !active; ++key) active = inputMgr.isPressed(key);
+    }
+  }
+  if (active) {
     lastInputActivityMs = now;
   }
   const unsigned long x3UsbPollIntervalMs =
@@ -473,7 +483,7 @@ bool HalGPIO::readUsbInputPower(bool& present) const {
 }
 #endif
 
-bool HalGPIO::isUsbConnectedCached() const { return usbStateSampled ? lastUsbConnected : isUsbConnected(); }
+bool HalGPIO::isUsbConnectedCached() const { return usbStateSampled.load() ? lastUsbConnected.load() : isUsbConnected(); }
 
 bool HalGPIO::coldBootImpliesPowerButton() const {
   // These boards use a button-energized or otherwise known latch topology, so

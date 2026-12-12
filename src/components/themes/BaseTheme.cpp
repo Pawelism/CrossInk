@@ -67,7 +67,12 @@ void BaseTheme::drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX,
 
 void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage,
                                 const bool foregroundBlack) const {
+#if FREEINK_DEVICE_X3 && !defined(SIMULATOR)
+  // Avoid a live gauge transaction during each text scan and paint pass.
+  const bool charging = gpio.deviceIsX3() ? gpio.isUsbConnectedCached() : gpio.isUsbConnected();
+#else
   const bool charging = gpio.isUsbConnected();
+#endif
 
   if (charging) {
     // Solid fill when charging so lightning bolt is visible.

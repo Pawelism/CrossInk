@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <InputManager.h>
 
+#include <atomic>
+
 #include "AppCapabilities.h"
 #include "ButtonInputBuffer.h"
 
@@ -26,9 +28,10 @@ class HalGPIO {
   ButtonInputBuffer::Frame buttonFrame;
 #endif
 
-  bool lastUsbConnected = false;
+  // Main-loop gauge sample shared with battery icon drawing on the render task.
+  std::atomic<bool> lastUsbConnected{false};
   bool usbStateChanged = false;
-  bool usbStateSampled = false;
+  std::atomic<bool> usbStateSampled{false};
   unsigned long lastUsbPollMs = 0;
   unsigned long lastInputActivityMs = 0;
 

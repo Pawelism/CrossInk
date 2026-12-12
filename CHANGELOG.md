@@ -37,6 +37,7 @@
 ### Fixed
 
 - Quick Lock now waits for input and puts the tilt sensor on standby while the controls are locked.
+- Releasing a button no longer keeps the processor and X3 charging checks at their active rates.
 - Keep SD firmware recovery available even when the card can be read but CrossInk cannot write its settings folder.
 - Check firmware updates against the reader's chip and verify the written firmware before switching to it.
 - Keep the previous crash report if saving the new report fails.
