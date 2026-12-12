@@ -23,7 +23,9 @@ bool uploadPending(Upload upload, void* context);
 bool save(const Record& record);
 
 class Session {
-  static constexpr uint8_t DEFERRED_FLUSH_CAPACITY = 8;
+  static constexpr uint8_t SPILL_THRESHOLD = 8;
+  // Keep one spare record for a failed spill. The reader consumes each interval only once.
+  static constexpr uint8_t DEFERRED_FLUSH_CAPACITY = SPILL_THRESHOLD + 1;
   Record pending{};
   std::string pendingBookPath;
   Record deferredFlushes[DEFERRED_FLUSH_CAPACITY]{};
@@ -38,7 +40,7 @@ class Session {
   uint32_t checkpointRevision = 0;
 
   bool saveRecord(Record& record, const std::string& bookPath);
-  bool flushDeferred();
+  bool flushDeferred(uint8_t limit = DEFERRED_FLUSH_CAPACITY);
 
  public:
   void start(const ReadingStatsDateTime& local, uint8_t offset, int16_t progressPermille = UNKNOWN_PROGRESS) {

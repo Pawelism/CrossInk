@@ -23,6 +23,7 @@
 ### Changed
 
 - Reuse cached font glyphs across page turns without allocating another lookup table when all required glyphs are available.
+- Limit reading-session saves during EPUB paging to one record per overflow when many pauses split a session. A spare slot covers a temporary SD write failure.
 - Allow the processor to slow down between automatic EPUB turns and schedule next-page preparation closer to 250 ms after a page is drawn.
 - With Incremental indexing, readers with PSRAM finish the current EPUB chapter and prepare the start of the next one while you read. The chapter page count includes all parts of chapters split by Inky.
 - Focus Reading bolds the first letter of short words and half of longer words, rounded up to a maximum of nine letters.

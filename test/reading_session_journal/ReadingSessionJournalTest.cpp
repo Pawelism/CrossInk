@@ -279,6 +279,54 @@ TEST_F(Journal, ExplicitCheckpointAndExitSaveBeforeThePeriodicThreshold) {
   EXPECT_EQ(rows[0].seconds, 60u);
 }
 
+TEST_F(Journal, TenSplitsSpillAtMostOneSessionPerTurnAndSurviveATransientFailure) {
+  for (const bool failFirstSpill : {false, true}) {
+    SCOPED_TRACE(failFirstSpill);
+    Storage.reset();
+    Session s;
+    for (uint8_t minute = 0; minute <= 10; ++minute) {
+      s.start(dt(12, minute), 48, minute);
+      faults.failOpenWrite = failFirstSpill && minute == 9;
+      const auto writes = faults.writes;
+      ASSERT_TRUE(s.accept("/book.epub", dt(12, minute, 20), 48, 20, false));
+      const unsigned expected = minute >= 9 && !faults.failOpenWrite ? 1 : 0;
+      EXPECT_EQ(faults.writes - writes, expected);
+    }
+    ASSERT_TRUE(s.flush());
+    EXPECT_EQ(s.revision(), 11u);
+    std::vector<Record> rows;
+    ASSERT_TRUE(uploadPending(collect, &rows));
+    ASSERT_EQ(rows.size(), 11u);
+    std::set<int> intervals;
+    for (const auto& row : rows) {
+      EXPECT_EQ(row.seconds, 20u);
+      EXPECT_TRUE(intervals.insert(row.startProgressPermille).second);
+    }
+    for (int i = 0; i <= 10; ++i) EXPECT_EQ(intervals.count(i), 1u);
+  }
+}
+
+TEST_F(Journal, RepeatedSpillFailuresNeverOverwriteAcceptedIntervals) {
+  Session s;
+  faults.failOpenWrite = true;
+  for (uint8_t minute = 0; minute < 10; ++minute) {
+    s.start(dt(12, minute), 48, minute);
+    ASSERT_TRUE(s.accept("/book.epub", dt(12, minute, 20), 48, 20, false));
+  }
+  s.start(dt(12, 10), 48, 10);
+  EXPECT_FALSE(s.accept("/book.epub", dt(12, 10, 20), 48, 20, false));
+  EXPECT_FALSE(s.flush());
+  EXPECT_EQ(s.revision(), 0u);
+  faults.failOpenWrite = false;
+  ASSERT_TRUE(s.flush());
+  std::vector<Record> rows;
+  ASSERT_TRUE(uploadPending(collect, &rows));
+  ASSERT_EQ(rows.size(), 10u);
+  std::set<int> intervals;
+  for (const auto& row : rows) intervals.insert(row.startProgressPermille);
+  for (int i = 0; i < 10; ++i) EXPECT_EQ(intervals.count(i), 1u);
+}
+
 TEST_F(Journal, DefersDueCheckpointWhilePagingAndRetriesWithoutDuplicatingTime) {
   Session s;
   s.start(dt(), 48);

@@ -113,20 +113,20 @@ bool Session::saveRecord(Record& record, const std::string& bookPath) {
   return true;
 }
 
-bool Session::flushDeferred() {
-  for (uint8_t i = 0; i < deferredFlushCount; ++i) {
-    if (deferredFlushes[i].seconds >= 10 && !saveRecord(deferredFlushes[i], deferredFlushBookPath)) {
-      const uint8_t remaining = static_cast<uint8_t>(deferredFlushCount - i);
-      for (uint8_t j = 0; j < remaining; ++j) deferredFlushes[j] = deferredFlushes[i + j];
-      for (uint8_t j = remaining; j < deferredFlushCount; ++j) deferredFlushes[j] = {};
-      deferredFlushCount = remaining;
-      return false;
-    }
-    deferredFlushes[i] = {};
+bool Session::flushDeferred(const uint8_t limit) {
+  uint8_t saved = 0;
+  while (saved < deferredFlushCount && saved < limit) {
+    auto& record = deferredFlushes[saved];
+    if (record.seconds >= 10 && !saveRecord(record, deferredFlushBookPath)) break;
+    ++saved;
   }
-  deferredFlushCount = 0;
-  deferredFlushBookPath.clear();
-  return true;
+  // Remove only the successful prefix, preserving IDs and order on retry.
+  deferredFlushCount -= saved;
+  if (saved && deferredFlushCount) {
+    memmove(deferredFlushes, deferredFlushes + saved, deferredFlushCount * sizeof(Record));
+  }
+  if (!deferredFlushCount) deferredFlushBookPath.clear();
+  return !deferredFlushCount || saved == limit;
 }
 
 bool Session::checkpoint() {
@@ -167,12 +167,13 @@ bool Session::accept(const char* bookPath, const ReadingStatsDateTime& end, cons
       pendingBookPath.clear();
       checkpointSeconds = 0;
     } else if (!allowCheckpoint) {
-      // Buffer finished sessions in RAM so active reading stays SD-write-free
-      // until sleep, Back-to-Home, or restart flushes them in one pass.
-      const bool needsFlush =
-          deferredFlushCount >= DEFERRED_FLUSH_CAPACITY ||
-          (deferredFlushCount > 0 && deferredFlushBookPath != pendingBookPath);
-      if (needsFlush && !flushDeferred()) return false;
+      // Only a book change requires a full drain. At capacity, spill the oldest
+      // session and keep the others for the next checkpoint or reader exit.
+      if (deferredFlushCount && deferredFlushBookPath != pendingBookPath) {
+        if (!flushDeferred()) return false;
+      } else if (deferredFlushCount >= SPILL_THRESHOLD) {
+        if (!flushDeferred(1) && deferredFlushCount == DEFERRED_FLUSH_CAPACITY) return false;
+      }
       if (deferredFlushCount == 0) deferredFlushBookPath = std::move(pendingBookPath);
       deferredFlushes[deferredFlushCount++] = pending;
       pending = {};
