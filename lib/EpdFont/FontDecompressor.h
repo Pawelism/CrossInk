@@ -41,6 +41,9 @@ class FontDecompressor {
   int prewarmCodepoints(const EpdFontData* fontData, uint32_t* codepoints, uint16_t count);
 
   struct Stats {
+#ifdef CROSSINK_MEMORY_TEST
+    uint32_t codepointTableAttempts = 0;
+#endif
     uint32_t prewarmSlotRefusals = 0;  // Explicit fallback, not a successful page-slot admission.
     uint32_t cacheHits = 0;
     uint32_t cacheMisses = 0;
@@ -118,7 +121,10 @@ class FontDecompressor {
   static int32_t findGlyphIndex(const EpdFontData* fontData, uint32_t codepoint);
   void addLigatureGlyphs(const EpdFontData* fontData, uint32_t* neededGlyphs, uint16_t& glyphCount,
                          bool& glyphCapWarned);
-  uint16_t countLigatureOutputs(const EpdFontData* fontData, const uint32_t* glyphIndices, uint16_t glyphCount);
+  int findRetainedSlot(const EpdFontData* fontData) const;
+  static uint32_t findCachedOffset(const PageSlot& slot, uint32_t glyphIndex);
+  uint16_t countLigatureOutputs(const EpdFontData* fontData, const uint32_t* glyphIndices, uint16_t glyphCount,
+                                int& hitSlot);
   void addLigatureGlyphEntries(const EpdFontData* fontData, PageGlyphEntry* glyphs, uint16_t& glyphCount,
                                uint16_t glyphCapacity);
   int prewarmGlyphs(const EpdFontData* fontData, uint32_t* neededGlyphs, uint16_t glyphCount);

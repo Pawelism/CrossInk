@@ -391,8 +391,26 @@ int FontDecompressor::prewarmCodepoints(const EpdFontData* fontData, uint32_t* c
   glyphCount = static_cast<uint16_t>(std::unique(codepoints, codepoints + glyphCount) - codepoints);
   if (glyphCount == 0) return 0;
 
-  const uint16_t ligatureCount = countLigatureOutputs(fontData, codepoints, glyphCount);
+  // Probe the mapped glyphs before allocating a table. The ligature pass
+  // below also checks outputs that weren't in the original codepoint span.
+  int hitSlot = findRetainedSlot(fontData);
+  if (hitSlot >= 0) {
+    const auto& slot = pageSlots[hitSlot];
+    if (slot.glyphCount < glyphCount || !std::all_of(codepoints, codepoints + glyphCount, [&](uint32_t index) {
+          return findCachedOffset(slot, index) != UINT32_MAX;
+        })) {
+      hitSlot = -1;
+    }
+  }
+  const uint16_t ligatureCount = countLigatureOutputs(fontData, codepoints, glyphCount, hitSlot);
+  if (hitSlot >= 0) {
+    slotGeneration[hitSlot] = scopeGeneration;
+    return 0;
+  }
   const uint16_t glyphCapacity = static_cast<uint16_t>(glyphCount + ligatureCount);
+#ifdef CROSSINK_MEMORY_TEST
+  ++stats.codepointTableAttempts;
+#endif
   auto glyphs = makeUniqueNoThrow<PageGlyphEntry[]>(glyphCapacity);
   if (!glyphs) {
     LOG_ERR("FDC", "Failed to allocate page glyph table (%u entries)", glyphCapacity);
@@ -434,9 +452,11 @@ void FontDecompressor::addLigatureGlyphs(const EpdFontData* fontData, uint32_t* 
 }
 
 uint16_t FontDecompressor::countLigatureOutputs(const EpdFontData* fontData, const uint32_t* glyphIndices,
-                                                const uint16_t glyphCount) {
+                                                const uint16_t glyphCount, int& hitSlot) {
   if (!fontData->ligaturePairs || glyphCount >= MAX_PAGE_GLYPHS) return 0;
   if (fontData->ligaturePairCount > UINT8_MAX + 1U) {
+    // The conservative capacity estimate doesn't enumerate the actual outputs.
+    hitSlot = -1;
     return static_cast<uint16_t>(std::min<uint32_t>(fontData->ligaturePairCount, MAX_PAGE_GLYPHS - glyphCount));
   }
   uint8_t activePairs[(UINT8_MAX + 1) / 8] = {};
@@ -464,7 +484,11 @@ uint16_t FontDecompressor::countLigatureOutputs(const EpdFontData* fontData, con
     if (outIdx < 0) continue;
     const bool alreadyAvailable = hasActiveOutput(static_cast<uint32_t>(outIdx), li);
     activePairs[li / 8] |= uint8_t(1) << (li % 8);
-    if (!alreadyAvailable) ++extra;
+    if (!alreadyAvailable) {
+      ++extra;
+      if (hitSlot >= 0 && findCachedOffset(pageSlots[hitSlot], static_cast<uint32_t>(outIdx)) == UINT32_MAX)
+        hitSlot = -1;
+    }
   }
   return extra;
 }
@@ -512,19 +536,29 @@ int FontDecompressor::prewarmGlyphs(const EpdFontData* fontData, uint32_t* neede
   return prewarmGlyphTable(fontData, std::move(glyphs), glyphCount);
 }
 
+int FontDecompressor::findRetainedSlot(const EpdFontData* fontData) const {
+  for (uint8_t i = 0; i < pageSlotCount; ++i) {
+    if (pageSlots[i].fontData == fontData && pageSlots[i].buffer && pageSlots[i].glyphs) return i;
+  }
+  return -1;
+}
+
+uint32_t FontDecompressor::findCachedOffset(const PageSlot& slot, const uint32_t glyphIndex) {
+  const auto* begin = slot.glyphs;
+  const auto* end = begin + slot.glyphCount;
+  const auto* entry = std::lower_bound(begin, end, glyphIndex, [](const PageGlyphEntry& glyph, uint32_t index) {
+    return glyph.glyphIndex < index;
+  });
+  return entry != end && entry->glyphIndex == glyphIndex ? entry->bufferOffset : UINT32_MAX;
+}
+
 int FontDecompressor::prewarmGlyphTable(const EpdFontData* fontData, std::unique_ptr<PageGlyphEntry[]> glyphs,
                                         const uint16_t glyphCount) {
   if (glyphCount == 0) return 0;
 
   // Locate an existing retained slot for this font face, or an evictable slot
   // from an earlier prewarm scope if all MAX_PAGE_SLOTS are occupied.
-  int existingSlotIdx = -1;
-  for (uint8_t i = 0; i < pageSlotCount; i++) {
-    if (pageSlots[i].fontData == fontData && pageSlots[i].buffer && pageSlots[i].glyphs) {
-      existingSlotIdx = static_cast<int>(i);
-      break;
-    }
-  }
+  int existingSlotIdx = findRetainedSlot(fontData);
   int evictSlotIdx = -1;
   if (existingSlotIdx < 0 && pageSlotCount >= MAX_PAGE_SLOTS) {
     for (uint8_t i = 0; i < pageSlotCount; i++) {
@@ -540,19 +574,6 @@ int FontDecompressor::prewarmGlyphTable(const EpdFontData* fontData, std::unique
       return -1;
     }
   }
-
-  auto findCachedOffset = [](const PageSlot& s, uint32_t glyphIdx) -> uint32_t {
-    int left = 0, right = static_cast<int>(s.glyphCount) - 1;
-    while (left <= right) {
-      const int mid = left + (right - left) / 2;
-      if (s.glyphs[mid].glyphIndex == glyphIdx) return s.glyphs[mid].bufferOffset;
-      if (s.glyphs[mid].glyphIndex < glyphIdx)
-        left = mid + 1;
-      else
-        right = mid - 1;
-    }
-    return UINT32_MAX;
-  };
 
   EpdGlyph decoded;
   // Fast path: if every glyph requested for this page is already extracted in

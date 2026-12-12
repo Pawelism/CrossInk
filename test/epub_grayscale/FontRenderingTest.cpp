@@ -132,6 +132,51 @@ TEST(FontGroupAdmission, CodepointSpanPrewarmsLigatureOutputWithoutTaskStackGlyp
   EXPECT_EQ(decoder.getStats().cacheMisses, 0u);  // C came from the prewarmed ligature entry.
 }
 
+TEST(FontGroupAdmission, RetainedHitChecksChainedLigaturesAndRetriesMissingOffsets) {
+  fakeheap::reset(false);
+  GroupFont font(true, {2, 4, 8});
+  const EpdLigaturePair pairs[] = {{(uint32_t('A') << 16) | 'A', 'B'}, {(uint32_t('A') << 16) | 'B', 'C'}};
+  font.data.ligaturePairs = pairs;
+  font.data.ligaturePairCount = 2;
+  FontDecompressor decoder;
+  const auto warm = [&] {
+    uint32_t cp = 'A';
+    return decoder.prewarmCodepoints(&font.data, &cp, 1);
+  };
+  fakeheap::internal.failOnAttempt = 3;  // C is listed but its bitmap was never extracted.
+  ASSERT_EQ(warm(), 1);
+  ASSERT_EQ(warm(), 0);
+  ASSERT_EQ(decoder.getStats().codepointTableAttempts, 2u);
+  decoder.beginScope();
+  ASSERT_EQ(warm(), 0);
+  EXPECT_EQ(decoder.getStats().codepointTableAttempts, 2u);
+  expectPackedGlyphs(decoder, font);
+  EXPECT_EQ(decoder.getStats().cacheMisses, 0u);
+}
+
+TEST(FontGroupAdmission, RetainedReplacementHitProtectsItsFaceAcrossEviction) {
+  fakeheap::reset(false);
+  GroupFont body(false), bold(true), italic(false), heading(true), extra(false);
+  const EpdUnicodeInterval ranges[] = {{'A', 'B', 0}, {REPLACEMENT_GLYPH, REPLACEMENT_GLYPH, 2}};
+  body.data.intervals = ranges;
+  body.data.intervalCount = 2;
+  FontDecompressor decoder;
+  const auto warm = [&](const GroupFont& face) {
+    uint32_t cp[] = {'A', 'B', 'C', 'C', 0xFE0F};
+    return decoder.prewarmCodepoints(&face.data, cp, 5);
+  };
+  for (auto* face : {&body, &bold, &italic, &heading}) ASSERT_EQ(warm(*face), 0);
+  decoder.beginScope();
+  ASSERT_EQ(warm(body), 0);
+  ASSERT_EQ(warm(extra), 0);  // Evict the oldest unprotected face.
+  ASSERT_EQ(warm(body), 0);
+  EXPECT_EQ(decoder.getStats().codepointTableAttempts, 5u);
+  expectPackedGlyphs(decoder, body);
+  EXPECT_EQ(decoder.getStats().cacheMisses, 0u);
+  ASSERT_EQ(warm(bold), 0);
+  EXPECT_EQ(decoder.getStats().codepointTableAttempts, 6u);
+}
+
 TEST(FontGroupAdmission, EmptyCodepointSpanDoesNotTouchTheGroupTable) {
   GroupFont font(false);
   FontDecompressor decoder;
