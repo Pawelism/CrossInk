@@ -1121,9 +1121,28 @@ static void saveSleepFrameBuffer() {
   if (existingSize != 0 && existingSize != expectedFileSize) {
     // Upgrade legacy raw sleep_frame.bin or recover from a truncated file.
     file.close();
-    Storage.remove(SLEEP_FRAME_FILE);
+    if (!Storage.remove(SLEEP_FRAME_FILE)) return;
     file = Storage.open(SLEEP_FRAME_FILE, O_RDWR | O_CREAT);
     if (!file) return;
+  } else if (existingSize == expectedFileSize) {
+    // Invalidate an unconsumed prior frame before overwriting pixels in place
+    // so a mid-write power loss cannot leave a mixed frame with a valid trailer.
+    uint8_t trailer[SLEEP_FRAME_TRAILER_SIZE]{};
+    const bool alreadyInvalid =
+        file.seekSet(bufferSize) &&
+        file.read(trailer, SLEEP_FRAME_TRAILER_SIZE) == static_cast<int>(SLEEP_FRAME_TRAILER_SIZE) &&
+        memcmp(trailer, SLEEP_FRAME_INVALID, SLEEP_FRAME_TRAILER_SIZE) == 0;
+    if (!alreadyInvalid) {
+      const bool invalidated =
+          file.seekSet(bufferSize) &&
+          file.write(SLEEP_FRAME_INVALID, SLEEP_FRAME_TRAILER_SIZE) == SLEEP_FRAME_TRAILER_SIZE && file.sync();
+      if (!invalidated) {
+        file.close();
+        if (!Storage.remove(SLEEP_FRAME_FILE)) return;
+        file = Storage.open(SLEEP_FRAME_FILE, O_RDWR | O_CREAT);
+        if (!file) return;
+      }
+    }
   }
   // Write the framebuffer first and the valid magic trailer last so a torn
   // write before completion cannot pass preflight on the next wake.

@@ -13,6 +13,8 @@ frame and `QRINVAL0` for a consumed slot. The file stays allocated between
 sleeps. Loading requires the exact current framebuffer size plus eight bytes
 and the valid trailer. Legacy raw files and mismatched sizes require a redraw.
 The trailer marks state only and provides no checksum for the pixel data.
+Before overwriting an unconsumed slot in place, saving writes and syncs
+`QRINVAL0` first so an interrupted write cannot expose a mixed frame.
 
 ## Server reading streak
 
