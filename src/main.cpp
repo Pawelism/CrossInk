@@ -2281,7 +2281,7 @@ static bool handleSlideSwitch() {
 
 // Adapted from Justin Mitchell, CrossPoint #4494. The A4 driver keeps panel
 // power on for 500 ms after a completed refresh; the X3 UC8253 driver parks
-// its HV booster after 4 s of idle while preserving controller RAM.
+// its HV booster after 2 s of idle while preserving controller RAM.
 static void idleDisplayWhileAwake() {
 #if FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_X3
 #if !FREEINK_DEVICE_EEGO_A4

@@ -296,6 +296,7 @@ void HalDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, uint1
 }
 
 bool HalDisplay::preconditionGrayscaleAsync() {
+  rejectPlainUiBaseline();
 #ifdef SIMULATOR
   preconditionGrayscale();
   return false;

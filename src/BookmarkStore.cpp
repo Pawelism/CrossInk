@@ -703,7 +703,7 @@ bool BookmarkStore::writeToFile() const {
     return false;
   }
 #ifdef ARDUINO
-  s_hasAnyBookmarksCache = 1;
+  s_hasAnyBookmarksCache = count > 0 ? 1 : -1;
 #endif
   return true;
 }
@@ -886,6 +886,7 @@ bool BookmarkStore::beginRenameMigration(const std::string& oldFilePath, const s
       LOG_ERR("BKS", "Failed to recover interrupted bookmark rename backup: %s", backupPath.c_str());
       return false;
     }
+    invalidateBookmarksPresenceCache();
     LOG_INF("BKS", "Recovered interrupted bookmark rename backup: %s", path.c_str());
     return true;
   };
@@ -1046,6 +1047,7 @@ bool BookmarkStore::rollbackRenameMigration(RenameMigration& migration) {
       LOG_ERR("BKS", "Failed to restore bookmark rename backup: %s", backupPath.c_str());
       return false;
     }
+    invalidateBookmarksPresenceCache();
     return true;
   };
   ok = restoreDestination(migration.destinationCurrentBackupPath, migration.destinationCurrentPath,
