@@ -15,6 +15,24 @@ int main() {
   assert(limitForPrefetch(40, 0, 500) == 500);
   assert(limitForPrefetch(20, UINT32_MAX - 29, 500) == 200);
 
+  // Paced idle slice scheduling wakes on time, paces queued renderIdle work to
+  // the slice gap, and never spins when an already-due slice was not queued.
+  assert(limitForIdleSlice(1050, 1000, 150, false, 500) == 100);
+  assert(limitForIdleSlice(1050, 1000, 150, false, 50) == 50);
+  assert(limitForIdleSlice(1150, 1000, 150, true, 500) == 150);
+  assert(limitForIdleSlice(1150, 1000, 150, true, 50) == 50);
+  assert(limitForIdleSlice(1150, 1000, 150, false, 500) == 500);
+  assert(limitForIdleSlice(20, UINT32_MAX - 29, 150, false, 500) == 100);
+
+  // PSRAM incremental chapter indexing waits for both post-render dwell and slice gap.
+  assert(limitForIdleChapter(1600, 0, 800, 1000, 150, false, 500) == 500);
+  assert(limitForIdleChapter(1600, 1000, 800, 1000, 150, false, 500) == 200);
+  assert(limitForIdleChapter(1700, 1000, 800, 1680, 150, false, 500) == 130);
+  assert(limitForIdleChapter(1820, 1000, 800, 1800, 150, false, 500) == 130);
+  assert(limitForIdleChapter(1800, 1000, 800, 1000, 150, true, 500) == 150);
+  assert(limitForIdleChapter(1800, 1000, 800, 1000, 150, false, 500) == 500);
+  assert(limitForIdleChapter(20, UINT32_MAX - 599, 800, UINT32_MAX - 99, 150, false, 500) == 180);
+
   // Both the previous turn and the completed paint must get a full dwell.
   assert(autoTurnRemaining(1500, 100, 1400, 5000) == 4900);
   assert(autoTurnRemaining(1500, 1400, 100, 5000) == 4900);

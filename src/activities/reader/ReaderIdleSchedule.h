@@ -22,6 +22,25 @@ inline uint32_t limitForPrefetch(uint32_t now, uint32_t lastRender, uint32_t wai
   return lastRender && until ? std::min(waitMs, until) : waitMs;
 }
 
+// Wake on time for a paced idle slice. If the slice is already due and nothing
+// was queued for the render task this loop, leave waitMs intact instead of spinning.
+inline uint32_t limitForIdleSlice(uint32_t now, uint32_t lastIdle, uint32_t sliceGapMs, bool workQueued,
+                                  uint32_t waitMs) {
+  const uint32_t until = remaining(now, lastIdle, sliceGapMs);
+  if (until) return std::min(waitMs, until);
+  return workQueued ? std::min(waitMs, sliceGapMs) : waitMs;
+}
+
+// Wake on time for PSRAM incremental background chapter indexing / next-chapter
+// preparation. Requires both the initial post-render dwell and the inter-slice gap.
+inline uint32_t limitForIdleChapter(uint32_t now, uint32_t lastRender, uint32_t startDelayMs, uint32_t lastIdle,
+                                    uint32_t sliceGapMs, bool workQueued, uint32_t waitMs) {
+  if (!lastRender) return waitMs;
+  const uint32_t until = std::max(remaining(now, lastRender, startDelayMs), remaining(now, lastIdle, sliceGapMs));
+  if (until) return std::min(waitMs, until);
+  return workQueued ? std::min(waitMs, sliceGapMs) : waitMs;
+}
+
 struct Candidate {
   int spine;
   int page;

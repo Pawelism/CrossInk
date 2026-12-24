@@ -3395,7 +3395,15 @@ bool EpubReaderActivity::advanceNextChapterBuild() {
     return false;
   }
 
-  clearNeighborPages();
+  // On PSRAM devices (e.g. X4 Classic / X4 Pro) keep cached prev/current/next
+  // pages warm across incremental next-chapter ticks unless internal heap is tight.
+  if (!psramHeapAvailable() ||
+      (!nextChapterBuild &&
+       !MemoryBudget::hasHeap(MemoryBudget::snapshot(), MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE,
+                              MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC)) ||
+      (nextChapterBuild && !BackgroundBuildMemoryGuard::hasHeap(MemoryBudget::snapshot()))) {
+    clearNeighborPages();
+  }
   releaseGrayscaleStripScratch();
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
   bool finished = false;
@@ -3658,15 +3666,75 @@ void EpubReaderActivity::storeCachedNeighborPage(const int spineIndex, const int
 }
 
 uint32_t EpubReaderActivity::limitIdleWait(const uint32_t now, const uint32_t waitMs) const {
+  uint32_t limited = waitMs;
   if (automaticPageTurnActive) {
     const uint32_t until = ReaderIdleSchedule::autoTurnRemaining(now, lastPageTurnTime, lastRenderCompleteMs,
                                                                 pageTurnDuration.load());
     // A turn can become due between loop() and this check, or be blocked by a menu.
-    return std::min(waitMs, until ? until : static_cast<uint32_t>(inputPollDelayMs()));
+    limited = std::min(limited, until ? until : static_cast<uint32_t>(inputPollDelayMs()));
   }
-  if (!section || section->isBuilding() || nextChapterBuild || activeFootnotePreview ||
-      section->currentPage + 1 >= section->pageCount) return waitMs;
-  return ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, waitMs);
+  if (!section) return limited;
+
+  // Next-page prefetch (non-scalable fonts after PREFETCH_DELAY_MS) or
+  // scalable TTF/OTF multi-slice lookahead prewarm (8 ms slices).
+  if (!automaticPageTurnActive && !section->isBuilding() && !nextChapterBuild && !activeFootnotePreview) {
+#if CROSSINK_SCALABLE_FONTS
+    const int renderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
+    auto* manager = renderer.getFontCacheManager();
+    if (manager && manager->isScalableFont(renderFontId)) {
+      if (idleTtfReady.load(std::memory_order_relaxed) && section.get() == idleTtfSection &&
+          idleTtfLookahead.matches(currentSpineIndex, section->currentPage) && renderFontId == idleTtfFont &&
+          renderer.hasFrameBuffer() && !pageBufferStale.load(std::memory_order_relaxed) &&
+          !quickActionsPopup.isActive() && deferredFootnoteBackDepth == 0 && !pendingManualPageTurns.hasPending() &&
+          idleTtfLookahead.targetPage(section->pageCount) >= 0 &&
+          MemoryBudget::hasHeap(MemoryBudget::snapshot(), IDLE_SD_FONT_PREWARM_MIN_FREE,
+                                IDLE_SD_FONT_PREWARM_MIN_MAX_ALLOC)) {
+        limited = std::min(limited, static_cast<uint32_t>(inputPollDelayMs()));
+      }
+    } else
+#endif
+    if (section->currentPage + 1 < section->pageCount) {
+      limited = ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, limited);
+    }
+  }
+
+  // Chapter count status-bar refresh & PSRAM incremental background chapter indexing.
+  if (backgroundBuildCanUsePageBuffer() && deferredFootnoteBackDepth == 0 &&
+      activityManager.canUpdateBackdropInPlace() && !pendingManualPageTurns.hasPending()) {
+    const auto queuedWork = idleChapterWork.load(std::memory_order_relaxed);
+    const uint32_t lastIdle = static_cast<uint32_t>(lastIdleIndexMs.load(std::memory_order_relaxed));
+    if (chapterCountRefreshPending) {
+      limited = ReaderIdleSchedule::limitForIdleSlice(now, lastIdle, IDLE_CHAPTER_SLICE_GAP_MS,
+                                                      queuedWork == IdleChapterWork::RefreshCount, limited);
+    } else if (hasIndexingPsram && SETTINGS.indexingMethod == CrossPointSettings::INDEXING_INCREMENTAL &&
+               !activeFootnotePreview && lastRenderCompleteMs != 0) {
+      const bool currentChapterComplete = !section->isBuilding() && !section->isPartial();
+      bool indexingEligible = false;
+      if (!currentChapterComplete) {
+        indexingEligible = !backgroundBuildPausedForLowMemory &&
+                           (section->isBuilding() || (buildViewportWidth != 0 && !partialRebuildStartFailed &&
+                                                      !partialRebuildAbortedForLowMemory));
+      } else if (epub && section->pageCount > 0 && !automaticPageTurnActive && !completionPromptQueued &&
+                 lastPresentedSpine == currentSpineIndex && lastPresentedPage == section->currentPage &&
+                 (!nextChapterBuildAttempted || nextChapterBuild)) {
+        const auto heap = MemoryBudget::snapshot();
+        indexingEligible = nextChapterBuild
+                               ? BackgroundBuildMemoryGuard::hasHeap(heap)
+                               : MemoryBudget::hasHeap(heap, MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE,
+                                                       MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC);
+      }
+      if (indexingEligible) {
+        const bool workQueued = queuedWork == IdleChapterWork::ContinueIndexing ||
+                                queuedWork == IdleChapterWork::PrepareNextChapter ||
+                                queuedWork == IdleChapterWork::BuildAhead;
+        limited = ReaderIdleSchedule::limitForIdleChapter(now, static_cast<uint32_t>(lastRenderCompleteMs),
+                                                          IDLE_CHAPTER_START_MS, lastIdle, IDLE_CHAPTER_SLICE_GAP_MS,
+                                                          workQueued, limited);
+      }
+    }
+  }
+
+  return limited;
 }
 
 void EpubReaderActivity::idlePrewarmNextPage() {
@@ -3803,21 +3871,37 @@ void EpubReaderActivity::idlePrewarmTtf(const int fontId, FontCacheManager& mana
   const auto heap = MemoryBudget::snapshot();
   if (!MemoryBudget::hasHeap(heap, IDLE_SD_FONT_PREWARM_MIN_FREE, IDLE_SD_FONT_PREWARM_MIN_MAX_ALLOC)) return;
 
+  // Hold full CPU clock while loading/scanning/rasterizing so idle power-saving
+  // throttling (after IDLE_POWER_SAVING_MS) cannot stall an 8 ms TTF slice.
+  HalPowerManager::Lock powerLock;
   if (idleTtfJob.count == 0) {
-    // Reuse the existing bounded page loader once per lookahead page, release
-    // its allocation before cold rasterization, and never retain its section.
-    auto page = section->loadPage(targetPage);
-    if (!page) {
-      LOG_DBG("ERS", "Idle TTF lookahead stopped: page load failed");
-      idleTtfReady.store(false, std::memory_order_relaxed);
-      return;
+    const Page* scanPage = findCachedNeighborPage(currentSpineIndex, targetPage);
+    Section::ReferenceTextInfo refText{};
+    std::unique_ptr<Page> loadedPage;
+    if (!scanPage) {
+      loadedPage = section->loadPage(targetPage, &refText);
+      if (!loadedPage) {
+        LOG_DBG("ERS", "Idle TTF lookahead stopped: page load failed");
+        idleTtfReady.store(false, std::memory_order_relaxed);
+        return;
+      }
+      scanPage = loadedPage.get();
     }
     // Even a slow cold page load must make progress. Scan once, then the time
     // budget prevents any raster work in this tick; input remains unconsumed.
-    HalScalableFont::IdlePrewarmScope admission;
-    auto scope = manager.createPrewarmScope(FontCacheManager::PreparationPolicy::IdleScalable);
-    if (!page->renderText(renderer, fontId, 0, 0, true, inputPending, &slice)) return;
-    scope.endScanForIdle(idleTtfJob);
+    bool scanned = false;
+    {
+      HalScalableFont::IdlePrewarmScope admission;
+      auto scope = manager.createPrewarmScope(FontCacheManager::PreparationPolicy::IdleScalable);
+      scanned = scanPage->renderText(renderer, fontId, 0, 0, true, inputPending, &slice);
+      if (scanned) scope.endScanForIdle(idleTtfJob);
+    }
+    if (loadedPage && !loadedPage->hasImages()) {
+      // Retain adjacent pages (|delta| <= 1, heap-gated in storeCachedNeighborPage)
+      // so forward/back turns with scalable fonts skip SD deserialization too.
+      storeCachedNeighborPage(currentSpineIndex, targetPage, std::move(loadedPage), &refText);
+    }
+    if (!scanned) return;
   }
   const auto result = manager.prewarmIdleSlice(idleTtfJob, shouldYield, &slice, 16, inputPending);
   if (result == FontCacheManager::IdleResult::Failed) {
@@ -8495,7 +8579,11 @@ void EpubReaderActivity::silentIndexNextChapterIfNeeded(const uint16_t viewportW
   // hardware permits only one reader for a file path at a time.
   nextSection.reset();
 
-  clearNeighborPages();
+  if (!psramHeapAvailable() ||
+      !MemoryBudget::hasHeap(MemoryBudget::snapshot(), MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE,
+                             MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC)) {
+    clearNeighborPages();
+  }
   releaseGrayscaleStripScratch();
   const bool releasedSdFontCaches =
       releaseReaderSdFontCachesForLowMemory(renderer, "ERS", "preparing silent next-chapter indexing", true);
@@ -8568,6 +8656,7 @@ void EpubReaderActivity::silentIndexNextChapterIfNeeded(const uint16_t viewportW
     return SectionBuildAttempt{succeeded, layoutAbortedForLowMemory};
   };
   auto beforeFallbackRetry = [&](const SectionBuildProfile& profile) {
+    clearNeighborPages();
     releaseReaderSdFontCachesForLowMemory(
         renderer, "ERS",
         profile.safeMode ? "silent next-chapter safe mode indexing" : "silent next-chapter fallback indexing");
