@@ -152,8 +152,8 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
     if (trace) {
       const unsigned long done = micros();
       const auto heap = MemoryBudget::snapshot();
-      LOG_INF("AA", "%s us stage=%lu wait=%lu tail=%lu display+cleanup=%lu free=%u max=%u", path,
-              staged - started, ready - staged, uploaded - ready, done - uploaded, heap.freeHeap, heap.maxAllocHeap);
+      LOG_INF("AA", "%s us stage=%lu wait=%lu tail=%lu display+cleanup=%lu free=%u max=%u", path, staged - started,
+              ready - staged, uploaded - ready, done - uploaded, heap.freeHeap, heap.maxAllocHeap);
     }
 #endif
     return true;

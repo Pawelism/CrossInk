@@ -304,7 +304,8 @@ uint32_t EpdFontFamily::getFallbackGlyphData(EpdGlyph& decoded, const uint32_t c
     return cp;
   }
   if (glyphData) {
-    *glyphData = cp == REPLACEMENT_GLYPH ? GlyphData{nullptr, nullptr} : findGlyphData(decoded, REPLACEMENT_GLYPH, style);
+    *glyphData =
+        cp == REPLACEMENT_GLYPH ? GlyphData{nullptr, nullptr} : findGlyphData(decoded, REPLACEMENT_GLYPH, style);
   }
   return REPLACEMENT_GLYPH;
 }

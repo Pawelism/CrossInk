@@ -143,6 +143,7 @@ class Section {
   // Builds write here and are swapped over filePath only on commit, so a prior
   // partial/finalized file stays readable while a rebuild is in progress.
   std::string binTmpPath() const { return filePath + ".part"; }
+
  public:
   struct ReferenceTextInfo {
     bool valid = false;

@@ -396,9 +396,10 @@ int FontDecompressor::prewarmCodepoints(const EpdFontData* fontData, uint32_t* c
   int hitSlot = findRetainedSlot(fontData);
   if (hitSlot >= 0) {
     const auto& slot = pageSlots[hitSlot];
-    if (slot.glyphCount < glyphCount || !std::all_of(codepoints, codepoints + glyphCount, [&](uint32_t index) {
-          return findCachedOffset(slot, index) != UINT32_MAX;
-        })) {
+    if (slot.glyphCount < glyphCount ||
+        !std::all_of(
+            codepoints, codepoints + glyphCount,
+            [&](uint32_t index) { return findCachedOffset(slot, index) != UINT32_MAX; })) {
       hitSlot = -1;
     }
   }
@@ -546,9 +547,8 @@ int FontDecompressor::findRetainedSlot(const EpdFontData* fontData) const {
 uint32_t FontDecompressor::findCachedOffset(const PageSlot& slot, const uint32_t glyphIndex) {
   const auto* begin = slot.glyphs;
   const auto* end = begin + slot.glyphCount;
-  const auto* entry = std::lower_bound(begin, end, glyphIndex, [](const PageGlyphEntry& glyph, uint32_t index) {
-    return glyph.glyphIndex < index;
-  });
+  const auto* entry = std::lower_bound(
+      begin, end, glyphIndex, [](const PageGlyphEntry& glyph, uint32_t index) { return glyph.glyphIndex < index; });
   return entry != end && entry->glyphIndex == glyphIndex ? entry->bufferOffset : UINT32_MAX;
 }
 
@@ -608,7 +608,8 @@ int FontDecompressor::prewarmGlyphTable(const EpdFontData* fontData, std::unique
     while (ia < activeCount || ib < oldSlot.glyphCount) {
       uint32_t gi;
       bool validEntry = true;
-      if (ib >= oldSlot.glyphCount || (ia < activeCount && activeGlyphs[ia].glyphIndex < oldSlot.glyphs[ib].glyphIndex)) {
+      if (ib >= oldSlot.glyphCount ||
+          (ia < activeCount && activeGlyphs[ia].glyphIndex < oldSlot.glyphs[ib].glyphIndex)) {
         gi = activeGlyphs[ia++].glyphIndex;
       } else if (ia >= activeCount || oldSlot.glyphs[ib].glyphIndex < activeGlyphs[ia].glyphIndex) {
         if (oldSlot.glyphs[ib].bufferOffset == UINT32_MAX) {

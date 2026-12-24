@@ -1215,9 +1215,8 @@ bool ActivityManager::goToSleep(SleepRequest request, ChargingBookPreparation* r
                                        renderer.getOrientation(), preserveSleepFrame);
   // Image viewers can repaint on exit. Only these activities retain an early final frame.
   const bool fromReaderOrHome = readerPage || isHomeActivity();
-  const bool deferQuickResume =
-      deferQuickResumeDisplay && !preserveSleepFrame && !preparation && sleepActivity && quickResume &&
-      fromReaderOrHome;
+  const bool deferQuickResume = deferQuickResumeDisplay && !preserveSleepFrame && !preparation && sleepActivity &&
+                                quickResume && fromReaderOrHome;
   const bool earlyMoon =
       !deferQuickResume && !preserveSleepFrame && !preparation && sleepActivity && quickResume && fromReaderOrHome;
   if (!sleepActivity) {

@@ -169,9 +169,9 @@ StatsLoadOutcome loadFromOpenFile(FsFile& f, GlobalReadingStats& out, progress_r
   StatsLoadOutcome outcome;
   if (outSlot) *outSlot = {};
   const size_t rawFileSize = f.fileSize();
-  const size_t trailerPayloadSize =
-      rawFileSize == GLOBAL_STATS_FILE_SIZE_V3 + two_slot::TRAILER_BYTES ? GLOBAL_STATS_FILE_SIZE_V3
-                                                                         : GLOBAL_STATS_FILE_SIZE;
+  const size_t trailerPayloadSize = rawFileSize == GLOBAL_STATS_FILE_SIZE_V3 + two_slot::TRAILER_BYTES
+                                        ? GLOBAL_STATS_FILE_SIZE_V3
+                                        : GLOBAL_STATS_FILE_SIZE;
   const bool hasFullTrailer = rawFileSize == trailerPayloadSize + two_slot::TRAILER_BYTES;
 
   uint8_t data[two_slot::MAX_FILE_BYTES] = {};

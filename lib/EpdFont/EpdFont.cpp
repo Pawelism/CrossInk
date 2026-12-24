@@ -257,9 +257,9 @@ const EpdGlyph* EpdFont::findGlyph(EpdGlyph& decoded, const uint32_t cp, uint32_
       // upper_bound: range lookup. Finds the first interval with first > cp, so the
       // interval just before it is the last one with first <= cp. That's the only
       // candidate that could contain cp. Then we verify cp <= candidate.last.
-      const auto it = std::upper_bound(
-          intervals + 1, end, cp,
-          [](uint32_t value, const EpdUnicodeInterval& interval) { return value < interval.first; });
+      const auto it = std::upper_bound(intervals + 1, end, cp, [](uint32_t value, const EpdUnicodeInterval& interval) {
+        return value < interval.first;
+      });
 
       if (it != intervals + 1) {
         const auto& interval = *(it - 1);
@@ -299,9 +299,9 @@ bool EpdFont::hasCodepoint(const uint32_t cp) const {
       if (cp >= intervals[0].first) return true;
     } else if (count > 1) {
       const auto* end = intervals + count;
-      const auto it = std::upper_bound(
-          intervals + 1, end, cp,
-          [](uint32_t value, const EpdUnicodeInterval& interval) { return value < interval.first; });
+      const auto it = std::upper_bound(intervals + 1, end, cp, [](uint32_t value, const EpdUnicodeInterval& interval) {
+        return value < interval.first;
+      });
       if (it != intervals + 1 && cp <= (it - 1)->last) return true;
     }
   }

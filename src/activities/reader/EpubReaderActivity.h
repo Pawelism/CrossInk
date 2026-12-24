@@ -256,8 +256,7 @@ class EpubReaderActivity final : public Activity {
   void pruneNeighborPages(int spineIndex, int currentPage, uint32_t layoutSig);
   bool evictNeighborPagesForRender(int spineIndex, int currentPage, uint32_t layoutSig, bool clearAll);
   const Page* findCachedNeighborPage(int spineIndex, int pageNumber) const;
-  std::unique_ptr<Page> takeCachedNeighborPage(int spineIndex, int pageNumber,
-                                               Section::ReferenceTextInfo* outRefText);
+  std::unique_ptr<Page> takeCachedNeighborPage(int spineIndex, int pageNumber, Section::ReferenceTextInfo* outRefText);
   void storeCachedNeighborPage(int spineIndex, int pageNumber, std::unique_ptr<Page> page,
                                const Section::ReferenceTextInfo* refText);
   bool paceSampleWarmupPending = true;

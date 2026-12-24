@@ -212,19 +212,19 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
       }
     };
     if (uniformClear) {
-      runPortrait([levels](uint8_t* d, [[maybe_unused]] uint8_t* m, int off, uint8_t mask,
-                           uint8_t ink) __attribute__((always_inline)) {
-        if (levels & (1u << ink)) d[off] &= static_cast<uint8_t>(~mask);
-      });
+      runPortrait([levels](uint8_t* d, [[maybe_unused]] uint8_t* m, int off, uint8_t mask, uint8_t ink)
+                      __attribute__((always_inline)) {
+                        if (levels & (1u << ink)) d[off] &= static_cast<uint8_t>(~mask);
+                      });
     } else {
-      runPortrait([levels, second](uint8_t* d, [[maybe_unused]] uint8_t* m, int off, uint8_t mask,
-                                   uint8_t ink) __attribute__((always_inline)) {
-        const uint8_t bit = static_cast<uint8_t>(1u << ink);
-        if (levels & bit) d[off] |= mask;
-        if constexpr (Paired) {
-          if (second.levels & bit) m[off] |= mask;
-        }
-      });
+      runPortrait([levels, second](uint8_t* d, [[maybe_unused]] uint8_t* m, int off, uint8_t mask, uint8_t ink)
+                      __attribute__((always_inline)) {
+                        const uint8_t bit = static_cast<uint8_t>(1u << ink);
+                        if (levels & bit) d[off] |= mask;
+                        if constexpr (Paired) {
+                          if (second.levels & bit) m[off] |= mask;
+                        }
+                      });
     }
     return;
   }

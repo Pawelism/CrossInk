@@ -1133,9 +1133,9 @@ static void saveSleepFrameBuffer() {
         file.read(trailer, SLEEP_FRAME_TRAILER_SIZE) == static_cast<int>(SLEEP_FRAME_TRAILER_SIZE) &&
         memcmp(trailer, SLEEP_FRAME_INVALID, SLEEP_FRAME_TRAILER_SIZE) == 0;
     if (!alreadyInvalid) {
-      const bool invalidated =
-          file.seekSet(bufferSize) &&
-          file.write(SLEEP_FRAME_INVALID, SLEEP_FRAME_TRAILER_SIZE) == SLEEP_FRAME_TRAILER_SIZE && file.sync();
+      const bool invalidated = file.seekSet(bufferSize) &&
+                               file.write(SLEEP_FRAME_INVALID, SLEEP_FRAME_TRAILER_SIZE) == SLEEP_FRAME_TRAILER_SIZE &&
+                               file.sync();
       if (!invalidated) {
         file.close();
         if (!Storage.remove(SLEEP_FRAME_FILE)) return;
@@ -2050,8 +2050,7 @@ void setup() {
   bool quickResumeFrameVisible = false;
 
   setupDisplayAndFonts(SleepWakePolicy::shouldInitializeSeamlessly(resume, isUc8279X3, hasValidSleepFrame),
-                       resume != BootResume::Network, useReaderRenderStack, /*builtInUiOnly=*/false,
-                       skipInitPlaneFill);
+                       resume != BootResume::Network, useReaderRenderStack, /*builtInUiOnly=*/false, skipInitPlaneFill);
   logBootHeap("display and font resolver ready");
 
   switch (resume) {
@@ -2759,7 +2758,8 @@ void loop() {
     }
     skipLoopDelay = activityManager.skipLoopDelay();
     if (!skipLoopDelay && idle) {
-      const bool tiltActive = halTiltSensor.isAvailable() && SETTINGS.tiltPageTurn != CrossPointTiltPageTurn::TILT_OFF &&
+      const bool tiltActive = halTiltSensor.isAvailable() &&
+                              SETTINGS.tiltPageTurn != CrossPointTiltPageTurn::TILT_OFF &&
                               activityManager.isReaderActivity();
       waitMs = activityManager.limitIdleWait(millis(), tiltActive ? std::min<uint32_t>(50, idleWaitMs) : idleWaitMs);
     }

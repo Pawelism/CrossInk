@@ -483,7 +483,9 @@ bool HalGPIO::readUsbInputPower(bool& present) const {
 }
 #endif
 
-bool HalGPIO::isUsbConnectedCached() const { return usbStateSampled.load() ? lastUsbConnected.load() : isUsbConnected(); }
+bool HalGPIO::isUsbConnectedCached() const {
+  return usbStateSampled.load() ? lastUsbConnected.load() : isUsbConnected();
+}
 
 bool HalGPIO::coldBootImpliesPowerButton() const {
   // These boards use a button-energized or otherwise known latch topology, so

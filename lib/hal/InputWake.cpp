@@ -169,10 +169,10 @@ void captureButtons(void*) {
     const bool sharedHeld = BoardConfig::ACTIVE.inputStyle == BoardConfig::InputStyle::DigitalConfirmPowerHold &&
                             captureDecoder.isPowerButtonPhysicallyPressed();
     const bool analogIdle = analog && !debouncing && !held && (now - lastActivityMs >= ANALOG_IDLE_AFTER_MS);
-    const uint32_t waitMs = debouncing || (analog && held)           ? 2
-                            : analogIdle                             ? ANALOG_IDLE_POLL_MS
+    const uint32_t waitMs = debouncing || (analog && held)          ? 2
+                            : analogIdle                            ? ANALOG_IDLE_POLL_MS
                             : analog || sharedHeld || wakePins == 0 ? 10
-                                                                     : 250;
+                                                                    : 250;
     const TickType_t ticks = pdMS_TO_TICKS(waitMs);
     xSemaphoreTake(sampleSignal, ticks > 0 ? ticks : 1);
   }

@@ -2590,8 +2590,8 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
   auto* outputRow = bitmapScratchOutputRow_;
   auto* rowBytes = bitmapScratchRowBytes_;
 
-  const bool fastPortraitBw =
-      !isScaled && orientation == Portrait && !textClipActive_ && !_stripActive && !grayPairMsb_ && frameBuffer != nullptr;
+  const bool fastPortraitBw = !isScaled && orientation == Portrait && !textClipActive_ && !_stripActive &&
+                              !grayPairMsb_ && frameBuffer != nullptr;
 
   for (int bmpY = 0; bmpY < bitmap.getHeight(); bmpY++) {
     // Read rows sequentially using readNextRow
