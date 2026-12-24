@@ -150,6 +150,9 @@ struct EpubReaderActivity : Activity {
   Epub epubStorage;
   Section* section = &sectionStorage;
   Epub* epub = &epubStorage;
+  int currentSpineIndex = 0;
+  std::unique_ptr<Page> takeCachedNeighborPage(int, int, void*) { return nullptr; }
+  void clearNeighborPages() {}
   std::atomic<uint8_t> pendingHeapShapeReaderRedrawStages{0};
   static constexpr uint8_t HEAP_SHAPE_REDRAW_DICT = 2;
   bool restoreCurrentPageBufferAfterSilentIndex() {

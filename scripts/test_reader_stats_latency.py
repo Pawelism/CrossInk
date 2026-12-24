@@ -27,6 +27,8 @@ FIXTURE = r'''
 #include <HalClock.h>
 #define LOG_ERR(...) ((void)0)
 #define LOG_DBG(...) ((void)0)
+#define LOG_INF(...) ((void)0)
+struct HalPowerManager { struct Lock {}; };
 unsigned long nowMs=1000;
 unsigned long millis(){return nowMs;}
 int storageCalls=0, panelCalls=0;
@@ -140,7 +142,13 @@ int main(){
   Reader error;error.startDailyReadingInterval();nowMs=11000;halClock.second=10;
   error.recordCurrentPageReadingTime("front",true);error.render(true);
   assert(error.deferredReadingStats.seconds==0 && error.dailyReadingSession.accepted==10 && storageCalls==0);
+#if READER_PACED_CHECKPOINTS
+  // EpubReaderActivity paces at most one checkpoint stage per quiet second.
+  nowMs=12000;error.checkpointReadingStatsWhenIdle();assert(storageCalls==1);
+  nowMs+=1000;error.checkpointReadingStatsWhenIdle();assert(storageCalls==3);
+#else
   nowMs=12000;error.checkpointReadingStatsWhenIdle();assert(storageCalls==3);
+#endif
   // Restart/exit drains before render and bypasses the quiet window.
   nowMs=1000;halClock.second=0;storageCalls=0;
   Reader exit;exit.startDailyReadingInterval();nowMs=11000;halClock.second=10;
@@ -154,6 +162,10 @@ int main(){
   failed.recordCurrentPageReadingTime("touch",true);SETTINGS.clockUtcOffsetQ=52;
   failed.render(true);assert(failed.dailyReadingSession.lastOffset==48);SETTINGS.clockUtcOffsetQ=48;
   failCheckpoint=true;nowMs=12000;failed.checkpointReadingStatsWhenIdle();
+#if READER_PACED_CHECKPOINTS
+  assert(failed.statsCheckpointRevision==0);
+  nowMs+=1000;failed.checkpointReadingStatsWhenIdle();
+#endif
   assert(failed.statsCheckpointRevision==0);failCheckpoint=false;
   nowMs+=1000;failed.checkpointReadingStatsWhenIdle();assert(failed.statsCheckpointRevision==1);
   Reader idle;idle.acceptTime=false;storageCalls=0;
@@ -185,7 +197,7 @@ for kind in ('Epub', 'Xtc'):
     if kind == 'Epub':
         turn = method(source, 'void EpubReaderActivity::pageTurn(')
         assert turn.count('recordCurrentPageReadingTime(source, /*deferStorage=*/true)') == 2
-        assert source.index('startDailyReadingInterval();', source.index('lastRenderCompleteMs = millis();')) > source.index('renderContents(std::move(p)')
+        assert source.index('startDailyReadingInterval();', source.index('lastRenderCompleteMs = millis();')) > source.index('renderContents(*p,')
     else:
         for reason in ('side_long_press', 'page_back', 'page_forward'):
             assert f'recordCurrentPageReadingTime("{reason}", /*deferStorage=*/true)' in source
@@ -196,7 +208,9 @@ for kind in ('Epub', 'Xtc'):
         exe = Path(tmp) / 'test'
         includes = ['test/daily_reading_stats/stubs', 'test/sync_files/stubs', 'lib/Memory',
                     'src/activities/reader', 'lib']
+        paced = '1' if kind == 'Epub' else '0'
         subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Wno-unused-parameter',
+                        f'-DREADER_PACED_CHECKPOINTS={paced}',
                         *[f'-I{ROOT / p}' for p in includes], str(cpp),
                         str(ROOT / 'src/activities/reader/ReadingSessionStats.cpp'),
                         str(ROOT / 'src/activities/reader/ReadingStatsUtils.cpp'), '-o', str(exe)], check=True)

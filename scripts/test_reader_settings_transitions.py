@@ -59,6 +59,7 @@ bool getCurrentLocalDailyReadingDateTime(ReadingStatsDateTime& result) {
   return getCurrentLocalReadingStatsDateTime(result);
 }
 #define LOG_DBG(...) ((void)0)
+#define LOG_INF(...) ((void)0)
 int dailyLogErrors = 0;
 void LOG_ERR(const char*, const char*) { ++dailyLogErrors; }
 // Observe the reader's daily-session calls; daily bucketing and persistence
@@ -228,7 +229,7 @@ struct EpubReaderActivity : ReaderState {
   bool pendingTtfRenderRelayout = false;
   void syncStatsTrackingState();
   void commitReadingStatsSession();
-  void finalizeReadingStatsOnExit();
+  void finalizeReadingStatsOnExit(uint8_t* deferredSyncBits = nullptr);
   void onFrontlightPanelOpened();
   void onFrontlightPanelClosed();
   bool currentPageReadingSecondsForStats(uint32_t&, const char*) const;

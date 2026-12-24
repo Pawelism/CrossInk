@@ -47,7 +47,30 @@ struct RenderLock {
  explicit RenderLock(Mode) {}
  bool ownsLock() { return !busy; }
 };
-struct Display { void controllerIdle() { assert(!busy); ++calls; } } display;
+struct HalPowerManager {
+ struct Lock {
+  static inline int active = 0;
+  Lock() { ++active; }
+  ~Lock() { --active; }
+ };
+};
+namespace BoardConfig {
+bool eegoA4 = true;
+bool isEegoA4() { return eegoA4; }
+}  // namespace BoardConfig
+struct Gpio {
+ bool x3 = false;
+ bool deviceIsX3() const { return x3; }
+} gpio;
+struct Display {
+ bool needsIdle = false;
+ bool needsControllerIdle() const { return needsIdle; }
+ void controllerIdle() {
+  assert(!busy);
+  if (!BoardConfig::eegoA4) assert(HalPowerManager::Lock::active > 0);
+  ++calls;
+ }
+} display;
 '''
 checks = r'''
 int main() {
@@ -64,15 +87,30 @@ int main() {
  now = 0; idleDisplayWhileAwake(); assert(calls == 56);
 }
 '''
+x3_checks = r'''
+int main() {
+ BoardConfig::eegoA4 = false;
+ // Non-X3 hardware and idle-not-needed ticks never call controllerIdle().
+ gpio.x3 = false; display.needsIdle = true; idleDisplayWhileAwake(); assert(calls == 0);
+ gpio.x3 = true; display.needsIdle = false; idleDisplayWhileAwake(); assert(calls == 0);
+ // Busy render lock skips parking; uncontended X3 parks under HalPowerManager::Lock.
+ display.needsIdle = true; busy = true; idleDisplayWhileAwake(); assert(calls == 0);
+ busy = false; idleDisplayWhileAwake(); assert(calls == 1 && HalPowerManager::Lock::active == 0);
+}
+'''
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
-    for a4 in (1, 0):
-        test = checks if a4 else '''int main() {
+    for a4, x3, test in (
+        (1, 0, checks),
+        (0, 1, x3_checks),
+        (0, 0, '''int main() {
           idleDisplayWhileAwake(); now = 100000;
           idleDisplayWhileAwake(); idleDisplayWhileAwake(); assert(calls == 0);
-        }'''
+        }'''),
+    ):
         (tmp / 'test.cpp').write_text(harness + production + test)
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                        f'-DFREEINK_DEVICE_EEGO_A4={a4}', str(tmp / 'test.cpp'), '-o', str(tmp / 'test')], check=True)
+                        f'-DFREEINK_DEVICE_EEGO_A4={a4}', f'-DFREEINK_DEVICE_X3={x3}',
+                        str(tmp / 'test.cpp'), '-o', str(tmp / 'test')], check=True)
         subprocess.run([str(tmp / 'test')], check=True)
-print('EEGO driver-owned idle timing, USB routing, lock exclusion and non-A4 isolation passed')
+print('EEGO and X3 driver-owned idle timing, USB routing, lock exclusion and non-target isolation passed')
