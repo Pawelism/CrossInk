@@ -227,6 +227,7 @@ struct ReaderState {
 struct EpubReaderActivity : ReaderState {
   uint32_t ttfRenderGenerationAtPanelOpen = 0;
   bool pendingTtfRenderRelayout = false;
+  struct {} sessionReadingSpeed;
   void syncStatsTrackingState();
   void commitReadingStatsSession();
   void finalizeReadingStatsOnExit(uint8_t* deferredSyncBits = nullptr);
