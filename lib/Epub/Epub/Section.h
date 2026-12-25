@@ -68,6 +68,24 @@ class Section {
   // Parse watermark from the partial's trailer, for estimating the total page count.
   uint32_t partialBytesConsumed_ = 0;
   uint32_t partialTotalBytes_ = 0;
+  // Cached header table offsets for the committed file at filePath, populated by
+  // loadSectionFile() and commitBuildFile() so page loads and LUT lookups skip
+  // re-reading sector 0 on every open. Invalidated whenever filePath is removed or swapped.
+  struct OnDiskHeaderTail {
+    uint16_t pageCount = 0;
+    uint32_t lutOffset = 0;
+    uint32_t anchorMapOffset = 0;
+    uint32_t paragraphLutOffset = 0;
+    uint32_t liLutOffset = 0;
+    uint32_t visibleLutOffset = 0;
+    bool partial = false;
+  };
+  mutable bool hasOnDiskHeaderTail_ = false;
+  mutable OnDiskHeaderTail onDiskHeaderTail_{};
+  void invalidateOnDiskHeaderTail() const {
+    hasOnDiskHeaderTail_ = false;
+    onDiskHeaderTail_ = {};
+  }
   bool finalizeBuild();
   // Write the LUTs/anchor map (and, for a partial, the watermark trailer), patch the
   // header, stamp the version byte, and swap the tmp .bin over filePath.

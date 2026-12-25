@@ -10,6 +10,7 @@
 #include <Serialization.h>
 
 #include <algorithm>
+#include <cstring>
 
 #include "Epub/css/CssParser.h"
 #include "Page.h"
@@ -118,6 +119,89 @@ constexpr uint32_t HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(float) +
                                  sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) + sizeof(uint32_t) +
                                  sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(int8_t) +
                                  sizeof(uint8_t) + sizeof(uint8_t) + sizeof(uint8_t);
+constexpr uint32_t HEADER_TAIL_SIZE = sizeof(uint16_t) + sizeof(uint32_t) * 5;
+constexpr uint32_t HEADER_TAIL_OFFSET = HEADER_SIZE - HEADER_TAIL_SIZE;
+
+struct SectionHeaderTail {
+  uint16_t pageCount = 0;
+  uint32_t lutOffset = 0;
+  uint32_t anchorMapOffset = 0;
+  uint32_t paragraphLutOffset = 0;
+  uint32_t liLutOffset = 0;
+  uint32_t visibleLutOffset = 0;
+};
+
+struct SectionHeader {
+  uint8_t version = 0;
+  ReaderRenderSpec spec{};
+  SectionHeaderTail tail{};
+};
+
+template <typename T>
+void packPod(uint8_t* buf, size_t& pos, const T& value) {
+  std::memcpy(buf + pos, &value, sizeof(T));
+  pos += sizeof(T);
+}
+
+template <typename T>
+void unpackPod(const uint8_t* buf, size_t& pos, T& value) {
+  std::memcpy(&value, buf + pos, sizeof(T));
+  pos += sizeof(T);
+}
+
+void packSectionHeaderTail(uint8_t* buf, const SectionHeaderTail& tail) {
+  size_t pos = 0;
+  packPod(buf, pos, tail.pageCount);
+  packPod(buf, pos, tail.lutOffset);
+  packPod(buf, pos, tail.anchorMapOffset);
+  packPod(buf, pos, tail.paragraphLutOffset);
+  packPod(buf, pos, tail.liLutOffset);
+  packPod(buf, pos, tail.visibleLutOffset);
+}
+
+void unpackSectionHeaderTail(const uint8_t* buf, SectionHeaderTail& tail) {
+  size_t pos = 0;
+  unpackPod(buf, pos, tail.pageCount);
+  unpackPod(buf, pos, tail.lutOffset);
+  unpackPod(buf, pos, tail.anchorMapOffset);
+  unpackPod(buf, pos, tail.paragraphLutOffset);
+  unpackPod(buf, pos, tail.liLutOffset);
+  unpackPod(buf, pos, tail.visibleLutOffset);
+}
+
+bool readSectionHeaderTail(HalFile& f, SectionHeaderTail& tail) {
+  uint8_t buf[HEADER_TAIL_SIZE] = {};
+  if (!f.seek(HEADER_TAIL_OFFSET) || f.read(buf, sizeof(buf)) != static_cast<int>(sizeof(buf))) {
+    return false;
+  }
+  unpackSectionHeaderTail(buf, tail);
+  return true;
+}
+
+bool readSectionHeader(HalFile& f, SectionHeader& header) {
+  uint8_t buf[HEADER_SIZE] = {};
+  if (f.read(buf, sizeof(buf)) != static_cast<int>(sizeof(buf))) {
+    return false;
+  }
+  size_t pos = 0;
+  unpackPod(buf, pos, header.version);
+  unpackPod(buf, pos, header.spec.fontId);
+  unpackPod(buf, pos, header.spec.lineCompression);
+  unpackPod(buf, pos, header.spec.extraParagraphSpacing);
+  unpackPod(buf, pos, header.spec.paragraphIndentSpaces);
+  unpackPod(buf, pos, header.spec.paragraphAlignment);
+  unpackPod(buf, pos, header.spec.viewportWidth);
+  unpackPod(buf, pos, header.spec.viewportHeight);
+  unpackPod(buf, pos, header.spec.hyphenationEnabled);
+  unpackPod(buf, pos, header.spec.embeddedStyle);
+  unpackPod(buf, pos, header.spec.imageRendering);
+  unpackPod(buf, pos, header.spec.focusReadingEnabled);
+  unpackPod(buf, pos, header.spec.characterSpacing);
+  unpackPod(buf, pos, header.spec.wordSpacingPercent);
+  unpackPod(buf, pos, header.spec.publisherFonts);
+  unpackSectionHeaderTail(buf + pos, header.tail);
+  return true;
+}
 }  // namespace
 
 // Out-of-line so the unique_ptr<ChapterHtmlSlimParser> in BuildContext can be
@@ -169,120 +253,114 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
                                    sizeof(spec.wordSpacingPercent) + sizeof(spec.publisherFonts) + sizeof(uint32_t) +
                                    sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
                 "Header size mismatch");
+  static_assert(HEADER_TAIL_OFFSET ==
+                    sizeof(SECTION_FILE_VERSION) + sizeof(spec.fontId) + sizeof(spec.lineCompression) +
+                        sizeof(spec.extraParagraphSpacing) + sizeof(spec.paragraphIndentSpaces) +
+                        sizeof(spec.paragraphAlignment) + sizeof(spec.viewportWidth) + sizeof(spec.viewportHeight) +
+                        sizeof(spec.hyphenationEnabled) + sizeof(spec.embeddedStyle) + sizeof(spec.imageRendering) +
+                        sizeof(spec.focusReadingEnabled) + sizeof(spec.characterSpacing) +
+                        sizeof(spec.wordSpacingPercent) + sizeof(spec.publisherFonts),
+                "Header tail offset mismatch");
   // Written as the incomplete sentinel; finalizeBuild() patches it to
   // SECTION_FILE_VERSION as the last step, committing the file.
-  serialization::writePod(file, SECTION_FILE_INCOMPLETE_VERSION);
-  serialization::writePod(file, spec.fontId);
-  serialization::writePod(file, spec.lineCompression);
-  serialization::writePod(file, spec.extraParagraphSpacing);
-  serialization::writePod(file, spec.paragraphIndentSpaces);
-  serialization::writePod(file, spec.paragraphAlignment);
-  serialization::writePod(file, spec.viewportWidth);
-  serialization::writePod(file, spec.viewportHeight);
-  serialization::writePod(file, spec.hyphenationEnabled);
-  serialization::writePod(file, spec.embeddedStyle);
-  serialization::writePod(file, spec.imageRendering);
-  serialization::writePod(file, spec.focusReadingEnabled);
-  serialization::writePod(file, spec.characterSpacing);
-  serialization::writePod(file, spec.wordSpacingPercent);
-  serialization::writePod(file, spec.publisherFonts);
-  serialization::writePod(file, pageCount);  // Placeholder for page count (will be initially 0, patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for LUT offset (patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for anchor map offset (patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for paragraph LUT offset (patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for li LUT offset (patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for visible-offset LUT (patched later)
+  uint8_t buf[HEADER_SIZE] = {};
+  size_t pos = 0;
+  packPod(buf, pos, SECTION_FILE_INCOMPLETE_VERSION);
+  packPod(buf, pos, spec.fontId);
+  packPod(buf, pos, spec.lineCompression);
+  packPod(buf, pos, spec.extraParagraphSpacing);
+  packPod(buf, pos, spec.paragraphIndentSpaces);
+  packPod(buf, pos, spec.paragraphAlignment);
+  packPod(buf, pos, spec.viewportWidth);
+  packPod(buf, pos, spec.viewportHeight);
+  packPod(buf, pos, spec.hyphenationEnabled);
+  packPod(buf, pos, spec.embeddedStyle);
+  packPod(buf, pos, spec.imageRendering);
+  packPod(buf, pos, spec.focusReadingEnabled);
+  packPod(buf, pos, spec.characterSpacing);
+  packPod(buf, pos, spec.wordSpacingPercent);
+  packPod(buf, pos, spec.publisherFonts);
+  const SectionHeaderTail placeholderTail{pageCount, 0, 0, 0, 0, 0};
+  packSectionHeaderTail(buf + pos, placeholderTail);
+  file.write(buf, sizeof(buf));
 }
 
 bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
+  invalidateOnDiskHeaderTail();
   if (!Storage.openFileForRead("SCT", filePath, file)) {
     return false;
   }
 
-  // Match parameters
-  bool filePartial = false;
-  {
-    uint8_t version;
-    serialization::readPod(file, version);
-    if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
-      // Explicit close() required: member variable persists beyond function scope
-      file.close();
-      LOG_ERR("SCT", "Deserialization failed: Unknown version %u", version);
-      clearCache();
-      return false;
-    }
-    filePartial = (version == SECTION_FILE_PARTIAL_VERSION);
+  // Read the full fixed header in a single SD read instead of per-field readPod() calls.
+  SectionHeader header;
+  if (!readSectionHeader(file, header)) {
+    // Explicit close() required: member variable persists beyond function scope
+    file.close();
+    LOG_ERR("SCT", "Deserialization failed: Truncated header");
+    clearCache();
+    return false;
+  }
+  if (header.version != SECTION_FILE_VERSION && header.version != SECTION_FILE_PARTIAL_VERSION) {
+    // Explicit close() required: member variable persists beyond function scope
+    file.close();
+    LOG_ERR("SCT", "Deserialization failed: Unknown version %u", header.version);
+    clearCache();
+    return false;
+  }
+  const bool filePartial = (header.version == SECTION_FILE_PARTIAL_VERSION);
 
-    int fileFontId;
-    uint16_t fileViewportWidth, fileViewportHeight;
-    float fileLineCompression;
-    bool fileExtraParagraphSpacing;
-    uint8_t fileParagraphIndentSpaces;
-    uint8_t fileParagraphAlignment;
-    bool fileHyphenationEnabled;
-    bool fileEmbeddedStyle;
-    uint8_t fileImageRendering;
-    bool fileFocusReadingEnabled;
-    int8_t fileCharacterSpacing;
-    uint8_t fileWordSpacingPercent;
-    PublisherFonts filePublisherFonts;
-    serialization::readPod(file, fileFontId);
-    serialization::readPod(file, fileLineCompression);
-    serialization::readPod(file, fileExtraParagraphSpacing);
-    serialization::readPod(file, fileParagraphIndentSpaces);
-    serialization::readPod(file, fileParagraphAlignment);
-    serialization::readPod(file, fileViewportWidth);
-    serialization::readPod(file, fileViewportHeight);
-    serialization::readPod(file, fileHyphenationEnabled);
-    serialization::readPod(file, fileEmbeddedStyle);
-    serialization::readPod(file, fileImageRendering);
-    serialization::readPod(file, fileFocusReadingEnabled);
-    serialization::readPod(file, fileCharacterSpacing);
-    serialization::readPod(file, fileWordSpacingPercent);
-    serialization::readPod(file, filePublisherFonts);
-
-    if (spec.fontId != fileFontId || spec.lineCompression != fileLineCompression ||
-        spec.extraParagraphSpacing != fileExtraParagraphSpacing ||
-        spec.paragraphIndentSpaces != fileParagraphIndentSpaces || spec.paragraphAlignment != fileParagraphAlignment ||
-        spec.viewportWidth != fileViewportWidth || spec.viewportHeight != fileViewportHeight ||
-        spec.hyphenationEnabled != fileHyphenationEnabled || spec.embeddedStyle != fileEmbeddedStyle ||
-        spec.imageRendering != fileImageRendering || spec.focusReadingEnabled != fileFocusReadingEnabled ||
-        spec.characterSpacing != fileCharacterSpacing || spec.wordSpacingPercent != fileWordSpacingPercent ||
-        spec.publisherFonts != filePublisherFonts) {
-      file.close();
-      LOG_ERR("SCT", "Deserialization failed: Parameters do not match");
-      clearCache();
-      return false;
-    }
+  if (spec.fontId != header.spec.fontId || spec.lineCompression != header.spec.lineCompression ||
+      spec.extraParagraphSpacing != header.spec.extraParagraphSpacing ||
+      spec.paragraphIndentSpaces != header.spec.paragraphIndentSpaces ||
+      spec.paragraphAlignment != header.spec.paragraphAlignment || spec.viewportWidth != header.spec.viewportWidth ||
+      spec.viewportHeight != header.spec.viewportHeight || spec.hyphenationEnabled != header.spec.hyphenationEnabled ||
+      spec.embeddedStyle != header.spec.embeddedStyle || spec.imageRendering != header.spec.imageRendering ||
+      spec.focusReadingEnabled != header.spec.focusReadingEnabled ||
+      spec.characterSpacing != header.spec.characterSpacing ||
+      spec.wordSpacingPercent != header.spec.wordSpacingPercent || spec.publisherFonts != header.spec.publisherFonts) {
+    file.close();
+    LOG_ERR("SCT", "Deserialization failed: Parameters do not match");
+    clearCache();
+    return false;
   }
 
-  serialization::readPod(file, pageCount);
+  pageCount = header.tail.pageCount;
 
   if (filePartial) {
     // A partial's pageCount is the watermark of a suspended build. Read the watermark
     // trailer (appended after the visible-offset LUT) so estimatedTotalPages can extrapolate.
-    uint32_t liLutOffset = 0;
-    file.seek(HEADER_SIZE - sizeof(uint32_t) * 2);
-    serialization::readPod(file, liLutOffset);
-    uint32_t visibleLutOffset = 0;
-    file.seek(HEADER_SIZE - sizeof(uint32_t));
-    serialization::readPod(file, visibleLutOffset);
-    const uint32_t trailerOffset = visibleLutOffset + static_cast<uint32_t>(pageCount) * sizeof(uint32_t);
+    const uint32_t liLutOffset = header.tail.liLutOffset;
+    const uint32_t visibleLutOffset = header.tail.visibleLutOffset;
+    const uint64_t trailerOffset =
+        static_cast<uint64_t>(visibleLutOffset) + static_cast<uint64_t>(pageCount) * sizeof(uint32_t);
     const bool trailerValid = pageCount > 0 && liLutOffset >= HEADER_SIZE && visibleLutOffset > liLutOffset &&
                               trailerOffset + 2 * sizeof(uint32_t) <= file.size();
-    if (!trailerValid) {
+    uint32_t trailer[2] = {0, 0};
+    if (!trailerValid || !file.seek(static_cast<uint32_t>(trailerOffset)) ||
+        file.read(trailer, sizeof(trailer)) != static_cast<int>(sizeof(trailer))) {
       file.close();
       LOG_ERR("SCT", "Deserialization failed: malformed partial section");
       clearCache();
       pageCount = 0;
       return false;
     }
-    file.seek(trailerOffset);
-    serialization::readPod(file, partialBytesConsumed_);
-    serialization::readPod(file, partialTotalBytes_);
+    partialBytesConsumed_ = trailer[0];
+    partialTotalBytes_ = trailer[1];
     partial_ = true;
     partialPageCount_ = pageCount;
+  } else {
+    partial_ = false;
+    partialPageCount_ = 0;
   }
+
+  onDiskHeaderTail_ = {header.tail.pageCount,
+                       header.tail.lutOffset,
+                       header.tail.anchorMapOffset,
+                       header.tail.paragraphLutOffset,
+                       header.tail.liLutOffset,
+                       header.tail.visibleLutOffset,
+                       filePartial};
+  hasOnDiskHeaderTail_ = true;
 
   // Explicit close() required: member variable persists beyond function scope
   file.close();
@@ -292,6 +370,7 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
 
 // Your updated class method (assuming you are using the 'SD' object, which is a wrapper for a specific filesystem)
 bool Section::clearCache() const {
+  invalidateOnDiskHeaderTail();
   const std::string tmpBin = binTmpPath();
   if (Storage.exists(tmpBin.c_str())) {
     Storage.remove(tmpBin.c_str());
@@ -748,14 +827,13 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
     serialization::writePod(file, totalBytes);
   }
 
-  // Patch header with the built page count and section offsets...
-  file.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(builtPageCount_));
-  serialization::writePod(file, builtPageCount_);
-  serialization::writePod(file, lutOffset);
-  serialization::writePod(file, anchorMapOffset);
-  serialization::writePod(file, paragraphLutOffset);
-  serialization::writePod(file, liLutFileOffset);
-  serialization::writePod(file, visibleLutFileOffset);
+  // Patch header with the built page count and section offsets in a single write...
+  const SectionHeaderTail committedTail{builtPageCount_,    lutOffset,       anchorMapOffset,
+                                        paragraphLutOffset, liLutFileOffset, visibleLutFileOffset};
+  uint8_t tailBuf[HEADER_TAIL_SIZE] = {};
+  packSectionHeaderTail(tailBuf, committedTail);
+  file.seek(HEADER_TAIL_OFFSET);
+  file.write(tailBuf, sizeof(tailBuf));
   // ...then commit by overwriting the sentinel version with the real one. Writing the
   // version last makes it the commit point: a crash before here leaves version 0.
   file.seek(0);
@@ -765,6 +843,7 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
 
   // Swap into place. A crash between remove and rename loses the old file but keeps a
   // fully-committed tmp; the next build just removes it and rebuilds.
+  invalidateOnDiskHeaderTail();
   if (Storage.exists(filePath.c_str())) {
     Storage.remove(filePath.c_str());
   }
@@ -773,6 +852,14 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
     Storage.remove(binTmpPath().c_str());
     return false;
   }
+  onDiskHeaderTail_ = {committedTail.pageCount,
+                       committedTail.lutOffset,
+                       committedTail.anchorMapOffset,
+                       committedTail.paragraphLutOffset,
+                       committedTail.liLutOffset,
+                       committedTail.visibleLutOffset,
+                       asPartial};
+  hasOnDiskHeaderTail_ = true;
   return true;
 }
 
@@ -800,6 +887,7 @@ bool Section::finalizeBuild() {
   build_.reset();
   if (!committed) {
     // commitBuildFile removed filePath before the failed swap, so nothing valid remains.
+    invalidateOnDiskHeaderTail();
     partial_ = false;
     partialPageCount_ = 0;
     pageCount = 0;
@@ -867,6 +955,7 @@ void Section::abandonBuild() {
   }
   // A parse error would recur against the same HTML, so drop any partial too -- resuming
   // from it would just re-enter the failing build every open.
+  invalidateOnDiskHeaderTail();
   if (Storage.exists(filePath.c_str())) {
     Storage.remove(filePath.c_str());
   }
@@ -905,32 +994,56 @@ std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
 // previous session). Uses a local handle so it is safe while a build holds the member
 // `file` open on the tmp .bin.
 std::unique_ptr<Page> Section::loadPageAt(const int page) const {
+  if (page < 0) {
+    return nullptr;
+  }
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) {
     return nullptr;
   }
 
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5);
-  uint32_t lutOffset;
-  serialization::readPod(f, lutOffset);
-  f.seek(lutOffset + sizeof(uint32_t) * page);
-  uint32_t pagePos;
-  serialization::readPod(f, pagePos);
-
-  // Read this page's visible-codepoint start offset from the visible-offset LUT (last header slot)
-  // in the same open handle, so the reader can persist progress without reopening the section file
-  // on every page turn (see Page::visibleTextOffset). A malformed/old file leaves it at 0.
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
-  uint32_t visibleTextOffset = 0;
-  const uint32_t visibleEntry = visibleLutOffset + sizeof(uint32_t) * page;
-  if (visibleLutOffset >= HEADER_SIZE && visibleEntry + sizeof(uint32_t) <= f.size()) {
-    f.seek(visibleEntry);
-    serialization::readPod(f, visibleTextOffset);
+  const uint32_t fileSize = f.size();
+  uint32_t lutOffset = 0;
+  uint32_t visibleLutOffset = 0;
+  if (hasOnDiskHeaderTail_) {
+    lutOffset = onDiskHeaderTail_.lutOffset;
+    visibleLutOffset = onDiskHeaderTail_.visibleLutOffset;
+  } else {
+    // Read both LUT offsets in one header-tail read so we never bounce back to sector 0.
+    SectionHeaderTail tail;
+    if (!readSectionHeaderTail(f, tail)) {
+      return nullptr;
+    }
+    lutOffset = tail.lutOffset;
+    visibleLutOffset = tail.visibleLutOffset;
   }
 
-  f.seek(pagePos);
+  const uint64_t lutEntry = static_cast<uint64_t>(lutOffset) + static_cast<uint64_t>(page) * sizeof(uint32_t);
+  if (lutOffset < HEADER_SIZE || lutEntry + sizeof(uint32_t) > fileSize || !f.seek(static_cast<uint32_t>(lutEntry))) {
+    return nullptr;
+  }
+  uint32_t pagePos = 0;
+  if (!serialization::tryReadPod(f, pagePos) || pagePos < HEADER_SIZE || pagePos >= fileSize) {
+    return nullptr;
+  }
+
+  // Read this page's visible-codepoint start offset from the visible-offset LUT
+  // in the same open handle, so the reader can persist progress without reopening the section file
+  // on every page turn (see Page::visibleTextOffset). A malformed/old file leaves it at 0.
+  uint32_t visibleTextOffset = 0;
+  const uint64_t visibleEntry =
+      static_cast<uint64_t>(visibleLutOffset) + static_cast<uint64_t>(page) * sizeof(uint32_t);
+  if (visibleLutOffset >= HEADER_SIZE && visibleEntry + sizeof(uint32_t) <= fileSize &&
+      f.seek(static_cast<uint32_t>(visibleEntry))) {
+    uint32_t storedVisibleOffset = 0;
+    if (serialization::tryReadPod(f, storedVisibleOffset)) {
+      visibleTextOffset = storedVisibleOffset;
+    }
+  }
+
+  if (!f.seek(pagePos)) {
+    return nullptr;
+  }
   auto p = Page::deserialize(f);
   if (p) {
     p->visibleTextOffset = visibleTextOffset;
@@ -981,24 +1094,18 @@ std::optional<uint16_t> Section::getCachedPageCount() const {
     return std::nullopt;
   }
 
-  const uint32_t fileSize = f.size();
-  if (fileSize < HEADER_SIZE) {
+  if (f.size() < HEADER_SIZE) {
     return std::nullopt;
   }
 
   // Only a finalized section's count is the chapter total; a partial's count is just the
   // suspended build's watermark, which would skew progress mapping. Callers fall back to
   // their own estimates.
-  uint8_t version;
-  serialization::readPod(f, version);
-  if (version != SECTION_FILE_VERSION) {
+  SectionHeader header;
+  if (!readSectionHeader(f, header) || header.version != SECTION_FILE_VERSION) {
     return std::nullopt;
   }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t));
-  uint16_t count;
-  serialization::readPod(f, count);
-  return count;
+  return header.tail.pageCount;
 }
 
 bool Section::openAnchorMap(HalFile& f, uint16_t& count) const {
@@ -1007,16 +1114,19 @@ bool Section::openAnchorMap(HalFile& f, uint16_t& count) const {
   }
 
   const uint32_t fileSize = f.size();
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 4);
-  uint32_t anchorMapOffset;
-  serialization::readPod(f, anchorMapOffset);
-  if (anchorMapOffset == 0 || anchorMapOffset >= fileSize) {
+  uint32_t anchorMapOffset = 0;
+  if (hasOnDiskHeaderTail_) {
+    anchorMapOffset = onDiskHeaderTail_.anchorMapOffset;
+  } else {
+    if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 4) || !serialization::tryReadPod(f, anchorMapOffset)) {
+      return false;
+    }
+  }
+  if (anchorMapOffset < HEADER_SIZE || static_cast<uint64_t>(anchorMapOffset) + sizeof(uint16_t) > fileSize) {
     return false;
   }
 
-  f.seek(anchorMapOffset);
-  serialization::readPod(f, count);
-  return true;
+  return f.seek(anchorMapOffset) && serialization::tryReadPod(f, count);
 }
 
 std::optional<uint16_t> Section::getPageForAnchor(const std::string& anchor) const {
@@ -1043,29 +1153,35 @@ std::optional<uint16_t> Section::getPageForParagraphIndex(const uint16_t pIndex)
   }
 
   const uint32_t fileSize = f.size();
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 3);
-  uint32_t paragraphLutOffset;
-  serialization::readPod(f, paragraphLutOffset);
-  if (paragraphLutOffset == 0 || paragraphLutOffset >= fileSize) {
+  uint32_t paragraphLutOffset = 0;
+  if (hasOnDiskHeaderTail_) {
+    paragraphLutOffset = onDiskHeaderTail_.paragraphLutOffset;
+  } else {
+    if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 3) || !serialization::tryReadPod(f, paragraphLutOffset)) {
+      return std::nullopt;
+    }
+  }
+  if (paragraphLutOffset < HEADER_SIZE || static_cast<uint64_t>(paragraphLutOffset) + sizeof(uint16_t) > fileSize) {
     return std::nullopt;
   }
 
-  f.seek(paragraphLutOffset);
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (count == 0) {
+  uint16_t count = 0;
+  if (!f.seek(paragraphLutOffset) || !serialization::tryReadPod(f, count) || count == 0) {
     return std::nullopt;
   }
 
-  const uint32_t lutEnd = paragraphLutOffset + sizeof(uint16_t) + count * sizeof(uint16_t);
+  const uint64_t lutEnd =
+      static_cast<uint64_t>(paragraphLutOffset) + sizeof(uint16_t) + static_cast<uint64_t>(count) * sizeof(uint16_t);
   if (lutEnd > fileSize) {
     return std::nullopt;
   }
 
   uint16_t resultPage = count - 1;
   for (uint16_t i = 0; i < count; i++) {
-    uint16_t pagePIdx;
-    serialization::readPod(f, pagePIdx);
+    uint16_t pagePIdx = 0;
+    if (!serialization::tryReadPod(f, pagePIdx)) {
+      return std::nullopt;
+    }
     if (pagePIdx >= pIndex) {
       resultPage = i;
       break;
@@ -1082,28 +1198,36 @@ std::optional<uint16_t> Section::getParagraphIndexForPage(const uint16_t page) c
   }
 
   const uint32_t fileSize = f.size();
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 3);
-  uint32_t paragraphLutOffset;
-  serialization::readPod(f, paragraphLutOffset);
-  if (paragraphLutOffset == 0 || paragraphLutOffset >= fileSize) {
+  uint32_t paragraphLutOffset = 0;
+  if (hasOnDiskHeaderTail_) {
+    paragraphLutOffset = onDiskHeaderTail_.paragraphLutOffset;
+  } else {
+    if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 3) || !serialization::tryReadPod(f, paragraphLutOffset)) {
+      return std::nullopt;
+    }
+  }
+  if (paragraphLutOffset < HEADER_SIZE || static_cast<uint64_t>(paragraphLutOffset) + sizeof(uint16_t) > fileSize) {
     return std::nullopt;
   }
 
-  f.seek(paragraphLutOffset);
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (count == 0 || page >= count) {
+  uint16_t count = 0;
+  if (!f.seek(paragraphLutOffset) || !serialization::tryReadPod(f, count) || count == 0 || page >= count) {
     return std::nullopt;
   }
 
-  const uint32_t entryEnd = paragraphLutOffset + sizeof(uint16_t) + (page + 1) * sizeof(uint16_t);
-  if (entryEnd > fileSize) {
+  const uint64_t entryOffset =
+      static_cast<uint64_t>(paragraphLutOffset) + sizeof(uint16_t) + static_cast<uint64_t>(page) * sizeof(uint16_t);
+  if (entryOffset + sizeof(uint16_t) > fileSize) {
     return std::nullopt;
   }
 
-  f.seek(paragraphLutOffset + sizeof(uint16_t) + page * sizeof(uint16_t));
-  uint16_t pIdx;
-  serialization::readPod(f, pIdx);
+  if (page > 0 && !f.seek(static_cast<uint32_t>(entryOffset))) {
+    return std::nullopt;
+  }
+  uint16_t pIdx = 0;
+  if (!serialization::tryReadPod(f, pIdx)) {
+    return std::nullopt;
+  }
   return pIdx;
 }
 
@@ -1114,38 +1238,44 @@ std::optional<uint16_t> Section::getPageForListItemIndex(const uint16_t liIndex)
   }
 
   const uint32_t fileSize = f.size();
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 2);
-  uint32_t liLutOffset;
-  serialization::readPod(f, liLutOffset);
-  if (liLutOffset == 0 || liLutOffset >= fileSize) {
+  uint32_t paragraphLutOffset = 0;
+  uint32_t liLutOffset = 0;
+  if (hasOnDiskHeaderTail_) {
+    paragraphLutOffset = onDiskHeaderTail_.paragraphLutOffset;
+    liLutOffset = onDiskHeaderTail_.liLutOffset;
+  } else {
+    SectionHeaderTail tail;
+    if (!readSectionHeaderTail(f, tail)) {
+      return std::nullopt;
+    }
+    paragraphLutOffset = tail.paragraphLutOffset;
+    liLutOffset = tail.liLutOffset;
+  }
+  if (liLutOffset < HEADER_SIZE || liLutOffset >= fileSize || paragraphLutOffset < HEADER_SIZE ||
+      static_cast<uint64_t>(paragraphLutOffset) + sizeof(uint16_t) > fileSize) {
     return std::nullopt;
   }
 
   // The li LUT shares count with the paragraph LUT; read count from paragraphLutOffset
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 3);
-  uint32_t paragraphLutOffset;
-  serialization::readPod(f, paragraphLutOffset);
-  if (paragraphLutOffset == 0 || paragraphLutOffset >= fileSize) {
+  uint16_t count = 0;
+  if (!f.seek(paragraphLutOffset) || !serialization::tryReadPod(f, count) || count == 0) {
     return std::nullopt;
   }
 
-  f.seek(paragraphLutOffset);
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (count == 0) {
-    return std::nullopt;
-  }
-
-  const uint32_t lutEnd = liLutOffset + count * sizeof(uint16_t);
+  const uint64_t lutEnd = static_cast<uint64_t>(liLutOffset) + static_cast<uint64_t>(count) * sizeof(uint16_t);
   if (lutEnd > fileSize) {
     return std::nullopt;
   }
 
-  f.seek(liLutOffset);
+  if (!f.seek(liLutOffset)) {
+    return std::nullopt;
+  }
   uint16_t resultPage = count - 1;
   for (uint16_t i = 0; i < count; i++) {
-    uint16_t pageLiIdx;
-    serialization::readPod(f, pageLiIdx);
+    uint16_t pageLiIdx = 0;
+    if (!serialization::tryReadPod(f, pageLiIdx)) {
+      return std::nullopt;
+    }
     if (pageLiIdx >= liIndex) {
       resultPage = i;
       break;
@@ -1161,34 +1291,41 @@ std::optional<uint32_t> Section::getVisibleTextOffsetForPage(const uint16_t page
   }
 
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f) || f.size() < HEADER_SIZE) {
+  if (!Storage.openFileForRead("SCT", filePath, f)) {
+    return std::nullopt;
+  }
+  const uint32_t fileSize = f.size();
+  if (fileSize < HEADER_SIZE) {
     return std::nullopt;
   }
 
-  uint8_t version;
-  serialization::readPod(f, version);
-  if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
-    return std::nullopt;
+  uint16_t count = 0;
+  uint32_t visibleLutOffset = 0;
+  if (hasOnDiskHeaderTail_) {
+    count = onDiskHeaderTail_.pageCount;
+    visibleLutOffset = onDiskHeaderTail_.visibleLutOffset;
+  } else {
+    SectionHeader header;
+    if (!readSectionHeader(f, header) ||
+        (header.version != SECTION_FILE_VERSION && header.version != SECTION_FILE_PARTIAL_VERSION)) {
+      return std::nullopt;
+    }
+    count = header.tail.pageCount;
+    visibleLutOffset = header.tail.visibleLutOffset;
   }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t));
-  uint16_t count;
-  serialization::readPod(f, count);
   if (page >= count) {
     return std::nullopt;
   }
 
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
-  const uint32_t entryOffset = visibleLutOffset + static_cast<uint32_t>(page) * sizeof(uint32_t);
-  if (visibleLutOffset < HEADER_SIZE || entryOffset + sizeof(uint32_t) > f.size()) {
+  const uint64_t entryOffset = static_cast<uint64_t>(visibleLutOffset) + static_cast<uint64_t>(page) * sizeof(uint32_t);
+  if (visibleLutOffset < HEADER_SIZE || entryOffset + sizeof(uint32_t) > fileSize) {
     return std::nullopt;
   }
 
-  f.seek(entryOffset);
-  uint32_t result;
-  serialization::readPod(f, result);
+  uint32_t result = 0;
+  if (!f.seek(static_cast<uint32_t>(entryOffset)) || !serialization::tryReadPod(f, result)) {
+    return std::nullopt;
+  }
   return result;
 }
 
@@ -1217,28 +1354,38 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
   }
 
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f) || f.size() < HEADER_SIZE) {
+  if (!Storage.openFileForRead("SCT", filePath, f)) {
+    return std::nullopt;
+  }
+  const uint32_t fileSize = f.size();
+  if (fileSize < HEADER_SIZE) {
     return std::nullopt;
   }
 
-  uint8_t version;
-  serialization::readPod(f, version);
-  if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
-    return std::nullopt;
+  bool partial = false;
+  uint16_t count = 0;
+  uint32_t visibleLutOffset = 0;
+  if (hasOnDiskHeaderTail_) {
+    partial = onDiskHeaderTail_.partial;
+    count = onDiskHeaderTail_.pageCount;
+    visibleLutOffset = onDiskHeaderTail_.visibleLutOffset;
+  } else {
+    SectionHeader header;
+    if (!readSectionHeader(f, header) ||
+        (header.version != SECTION_FILE_VERSION && header.version != SECTION_FILE_PARTIAL_VERSION)) {
+      return std::nullopt;
+    }
+    partial = header.version == SECTION_FILE_PARTIAL_VERSION;
+    count = header.tail.pageCount;
+    visibleLutOffset = header.tail.visibleLutOffset;
   }
-  const bool partial = version == SECTION_FILE_PARTIAL_VERSION;
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t));
-  uint16_t count;
-  serialization::readPod(f, count);
   if (count == 0) {
     return std::nullopt;
   }
 
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
-  if (visibleLutOffset < HEADER_SIZE || visibleLutOffset + static_cast<uint32_t>(count) * sizeof(uint32_t) > f.size()) {
+  const uint64_t visibleLutEnd =
+      static_cast<uint64_t>(visibleLutOffset) + static_cast<uint64_t>(count) * sizeof(uint32_t);
+  if (visibleLutOffset < HEADER_SIZE || visibleLutEnd > fileSize) {
     return std::nullopt;
   }
 
