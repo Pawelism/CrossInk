@@ -1,5 +1,3 @@
-diff --git a/src/FatLib/FatPartition.h b/src/FatLib/FatPartition.h
-index b6b1c74..7d4b653 100644
 --- a/src/FatLib/FatPartition.h
 +++ b/src/FatLib/FatPartition.h
 @@ -91,6 +91,10 @@ class FatPartition {
@@ -26,32 +24,41 @@ index b6b1c74..7d4b653 100644
    uint32_t m_sectorsPerFat;          // FAT size in sectors
    Sector_t m_dataStartSector;        // First data sector number.
    Sector_t m_fatStartSector;         // Start sector for first FAT.
-@@ -203,7 +213,8 @@ class FatPartition {
+@@ -203,7 +213,13 @@ class FatPartition {
      return m_fatCache.prepare(sector, options);
    }
    bool cacheSync() {
 -    return m_cache.sync() && m_fatCache.sync() && syncDevice();
-+    return m_cache.sync() && m_fatCache.sync() && syncFsInfo() &&
-+           m_cache.sync() && syncDevice();
++    // FAT first: an interrupted allocation only leaks clusters, but an
++    // interrupted free (remove, truncate, O_TRUNC) can leave a dangling entry.
++    if (!m_fatCache.sync() || !m_cache.sync()) {
++      return false;
++    }
++    syncFsInfo();
++    return syncDevice();
    }
  #else   // USE_SEPARATE_FAT_CACHE
    uint8_t* fatCachePrepare(Sector_t sector, uint8_t options) {
-@@ -212,7 +223,9 @@ class FatPartition {
+@@ -212,7 +228,13 @@ class FatPartition {
      }
      return dataCachePrepare(sector, options);
    }
 -  bool cacheSync() { return m_cache.sync() && syncDevice(); }
 +  bool cacheSync() {
-+    return m_cache.sync() && syncFsInfo() && m_cache.sync() && syncDevice();
++    if (!m_cache.sync()) {
++      return false;
++    }
++    syncFsInfo();
++    return syncDevice();
 +  }
  #endif  // USE_SEPARATE_FAT_CACHE
    uint8_t* dataCachePrepare(Sector_t sector, uint8_t options) {
      return m_cache.prepare(sector, options);
-@@ -224,6 +237,7 @@ class FatPartition {
+@@ -224,6 +246,7 @@ class FatPartition {
    //----------------------------------------------------------------------------
    bool allocateCluster(Cluster_t current, Cluster_t* next);
    bool allocContiguous(uint32_t count, Cluster_t* firstCluster);
-+  bool syncFsInfo();
++  void syncFsInfo();
    uint8_t sectorOfCluster(uint32_t position) const {
      return (position >> 9) & m_clusterSectorMask;
    }

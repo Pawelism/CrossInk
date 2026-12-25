@@ -1,5 +1,3 @@
-diff --git a/src/FatLib/FatPartition.cpp b/src/FatLib/FatPartition.cpp
-index 942ae90..bbd3a83 100644
 --- a/src/FatLib/FatPartition.cpp
 +++ b/src/FatLib/FatPartition.cpp
 @@ -29,45 +29,72 @@
@@ -215,14 +213,14 @@ index 942ae90..bbd3a83 100644
    }
    m_cache.setMirrorOffset(m_sectorsPerFat);
  #if USE_SEPARATE_FAT_CACHE
-@@ -505,3 +577,37 @@ bool FatPartition::init(FsBlockDevice* dev, uint8_t part,
+@@ -505,3 +577,45 @@ bool FatPartition::init(FsBlockDevice* dev, uint8_t part,
  fail:
    return false;
  }
 +//------------------------------------------------------------------------------
-+bool FatPartition::syncFsInfo() {
++void FatPartition::syncFsInfo() {
 +  if (!m_fsInfoDirty || m_fatType != 32 || m_fsInfoSector == 0) {
-+    return true;
++    return;
 +  }
 +  Cluster_t nextFree = m_allocSearchStart + 1;
 +  if (nextFree < 2 || nextFree > m_lastCluster) {
@@ -233,12 +231,14 @@ index 942ae90..bbd3a83 100644
 +  const bool movedFarEnough =
 +      nextFree < m_fsInfoNextFree || (nextFree - m_fsInfoNextFree) >= 8;
 +  if (!invalidDiskHint && !movedFarEnough) {
-+    return true;
++    return;
 +  }
 +  FsInfo_t* fsi = reinterpret_cast<FsInfo_t*>(
 +      dataCachePrepare(m_fsInfoSector, FsCache::CACHE_FOR_READ));
 +  if (!fsi) {
-+    return false;
++    // FSINFO is advisory; keep m_fsInfoDirty set so a later sync can retry
++    // without blocking syncDevice() or failing the caller's sync.
++    return;
 +  }
 +  if (getLe32(fsi->leadSignature) == FSINFO_LEAD_SIGNATURE &&
 +      getLe32(fsi->structSignature) == FSINFO_STRUCT_SIGNATURE &&
@@ -246,10 +246,16 @@ index 942ae90..bbd3a83 100644
 +    setLe32(fsi->freeCount, 0xFFFFFFFFUL);
 +    setLe32(fsi->nextFree, nextFree);
 +    m_cache.dirty();
-+    m_fsInfoNextFree = nextFree;
++    if (m_cache.sync()) {
++      m_fsInfoNextFree = nextFree;
++      m_fsInfoDirty = false;
++    } else {
++      // Drop the failed advisory FSINFO write so later reads/syncs are not
++      // blocked; m_fsInfoDirty stays set for a later retry.
++      m_cache.invalidate();
++    }
 +  } else {
 +    m_fsInfoSector = 0;
++    m_fsInfoDirty = false;
 +  }
-+  m_fsInfoDirty = false;
-+  return true;
 +}

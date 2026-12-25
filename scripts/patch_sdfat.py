@@ -34,10 +34,10 @@ PATCHES = (
      "32104db82acc857b70c7fe20740afbffa9f7dee0a7c685c106febfa989fdbe77"),
     ("0003-fat32-fsinfo-and-recent-free-cache-header.patch", "src/FatLib/FatPartition.h",
      "fb91c81beac2779a0d4b08e886a5fefdf8062b8ad422ccec4e178ae4e88b72e5",
-     "1e096cc04f4907c93a07db7c469beda94955773cefc255431157a2805208b2fe"),
+     "fc197619f72b40ea48f8b7c1be460dfd22a6a69c32f5154daf7c502b7ca824db"),
     ("0004-fat32-fsinfo-and-recent-free-cache.patch", "src/FatLib/FatPartition.cpp",
      "36163b3dc4ee985da9a6c6fb99b635fb5b63255d35fa5b3ccc1778db1534c0fe",
-     "c6c7e584e8a0c3c1fe2707ae2cd5b0354428b15e53dffcdda89e48ad1be3fd72"),
+     "23a2890076e9d76275b57fdb779f0ad60e6690982dd7e8528ee3042b34eee25a"),
 )
 
 
