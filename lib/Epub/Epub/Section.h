@@ -129,7 +129,28 @@ class Section {
   uint32_t publisherFontFaces_ = 0;
   uint32_t publisherFaceSignature_ = 0;
   uint32_t publisherLoadedFaces_ = 0;
+  // Cached header table offsets for the committed file at filePath, populated by
+  // loadSectionFile(), createSectionFile(), and commitBuildFile() so page loads
+  // and LUT lookups skip re-reading sector 0 on every open.
+  struct OnDiskHeaderTail {
+    uint16_t pageCount = 0;
+    uint32_t lutOffset = 0;
+    uint32_t anchorMapOffset = 0;
+    uint32_t paragraphLutOffset = 0;
+    uint32_t liLutOffset = 0;
+    uint32_t visibleTextLutOffset = 0;
+    bool partial = false;
+  };
+  mutable bool hasOnDiskHeaderTail_ = false;
+  mutable OnDiskHeaderTail onDiskHeaderTail_{};
+  void invalidateOnDiskHeaderTail() const {
+    hasOnDiskHeaderTail_ = false;
+    onDiskHeaderTail_ = {};
+  }
   bool writePublisherFontState();
+  bool writePublisherFontAndHeaderTail(uint16_t committedPageCount, uint32_t committedProtectedImageUnits,
+                                       uint32_t pageLutOffset, uint32_t anchorMapOffset, uint32_t paragraphLutOffset,
+                                       uint32_t listItemLutOffset, uint32_t visibleTextLutOffset);
   bool hasCommittedCacheOnDisk() const;
   void resetLoadedCacheState();
   void restoreFailedBuildState(const BuildContext& context);
