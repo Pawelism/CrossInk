@@ -2556,10 +2556,8 @@ std::optional<Section::ParagraphPosition> Section::getParagraphPositionForPage(c
       attemptedOpen = true;
       if (Storage.openFileForRead("SCT", filePath, f)) {
         const uint32_t size = f.size();
-        const bool haveOffset = hasOnDiskHeaderTail_ ? (lutOffset = onDiskHeaderTail_.paragraphLutOffset, true)
-                                                     : (f.seek(HEADER_SIZE - sizeof(uint32_t) * 3) &&
-                                                        serialization::tryReadPod(f, lutOffset));
-        readable = haveOffset && lutOffset >= HEADER_SIZE && static_cast<uint64_t>(lutOffset) + sizeof(count) <= size &&
+        readable = f.seek(HEADER_SIZE - sizeof(uint32_t) * 3) && serialization::tryReadPod(f, lutOffset) &&
+                   lutOffset >= HEADER_SIZE && static_cast<uint64_t>(lutOffset) + sizeof(count) <= size &&
                    f.seek(lutOffset) && serialization::tryReadPod(f, count) &&
                    sizeof(count) + static_cast<uint32_t>(count) * sizeof(uint16_t) <= size - lutOffset;
         lutOffset += sizeof(count);
