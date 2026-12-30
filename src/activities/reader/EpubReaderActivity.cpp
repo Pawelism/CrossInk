@@ -9375,8 +9375,12 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
   // intermediate queued page can use placeholders instead of doing I/O that
   // the final page will immediately replace.
   bool deferQueuedTurnRendering = false;
+  // Combined one-pass text AA already refreshes in a single waveform; dropping
+  // it for a queued turn forces a slower baseline restore + B/W transition and
+  // invalidates text AA state (triggering a full clean flash on UC8279 0x68).
+  const bool canDeferTextGrayscale = needsTextGrayscale && !renderer.combinesGrayscaleBase();
   if (updatePanel) {
-    const bool canDeferRendering = needsTextGrayscale || pageHasImages;
+    const bool canDeferRendering = canDeferTextGrayscale || pageHasImages;
     if (canDeferRendering && pendingManualPageTurns.hasPending()) {
       queuedTurnRendering.beginDecision();
       deferQueuedTurnRendering = queuedTurnRendering.finishDecision(pendingManualPageTurns.hasPending());
@@ -9385,7 +9389,7 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
     }
   }
   const bool deferImageLoading = deferQueuedTurnRendering && pageHasImages;
-  if (deferQueuedTurnRendering) {
+  if (deferQueuedTurnRendering && canDeferTextGrayscale) {
     needsTextGrayscale = false;
   }
   if (deferImageLoading) {
