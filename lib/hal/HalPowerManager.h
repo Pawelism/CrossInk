@@ -27,6 +27,7 @@ extern HalPowerManager powerManager;  // Singleton
 class HalPowerManager {
   int normalFreq = 0;  // MHz
   bool isLowPower = false;
+  bool busyWaitThrottled = false;
   bool batteryCalibrationPending = false;
 
   mutable int _batteryCachedPercent = 0;  // Last read battery percentage * 10 (0-1000); callers divide by 10 (ADC/X4
@@ -64,6 +65,9 @@ class HalPowerManager {
   // Control CPU frequency for power saving
   void setPowerSaving(bool enabled);
   void deferPowerSaving(uint32_t durationMs);
+  // Temporarily lower CPU frequency during long e-ink BUSY waits (>20 ms) even while Lock is held.
+  void enterBusyWaitPowerSaving();
+  void exitBusyWaitPowerSaving();
 
   // Setup wake up GPIO and enter deep sleep
   // Should be called inside main loop() to handle the lockCount

@@ -383,3 +383,12 @@ void HalDisplay::controllerIdle() {
   einkDisplay.controllerIdle();
 #endif
 }
+
+void HalDisplay::setBusyWaitHooks(void (*beginHook)(), void (*endHook)()) {
+#ifndef SIMULATOR
+  einkDisplay.setBusyWaitHooks(beginHook, endHook);
+#else
+  (void)beginHook;
+  (void)endHook;
+#endif
+}

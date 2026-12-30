@@ -135,7 +135,7 @@ void HalPowerManager::setPowerSaving(bool enabled) {
     }
     isLowPower = true;
 
-  } else if ((!enabled || locked) && isLowPower) {
+  } else if ((!enabled || (locked && !busyWaitThrottled)) && isLowPower) {
     LOG_DBG("PWR", "Restoring normal CPU frequency");
     if (!setCpuFrequencyMhz(normalFreq)) {
       LOG_DBG("PWR", "Failed to set CPU frequency = %d MHz", normalFreq);
@@ -145,6 +145,7 @@ void HalPowerManager::setPowerSaving(bool enabled) {
       return;
     }
     isLowPower = false;
+    busyWaitThrottled = false;
   }
 
   if (modeMutex != nullptr) {
@@ -152,6 +153,28 @@ void HalPowerManager::setPowerSaving(bool enabled) {
   }
 
   // Otherwise, no change needed
+}
+
+void HalPowerManager::enterBusyWaitPowerSaving() {
+  if (normalFreq <= LOW_POWER_FREQ || modeMutex == nullptr) return;
+  xSemaphoreTake(modeMutex, portMAX_DELAY);
+  if (WiFi.getMode() == WIFI_MODE_NULL && !isLowPower && setCpuFrequencyMhz(LOW_POWER_FREQ)) {
+    isLowPower = true;
+    busyWaitThrottled = true;
+  }
+  xSemaphoreGive(modeMutex);
+}
+
+void HalPowerManager::exitBusyWaitPowerSaving() {
+  if (normalFreq <= 0 || modeMutex == nullptr) return;
+  xSemaphoreTake(modeMutex, portMAX_DELAY);
+  if (busyWaitThrottled) {
+    busyWaitThrottled = false;
+    if (isLowPower && setCpuFrequencyMhz(normalFreq)) {
+      isLowPower = false;
+    }
+  }
+  xSemaphoreGive(modeMutex);
 }
 
 void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {

@@ -105,6 +105,8 @@ class HalDisplay {
   bool needsControllerIdle() const;
   // Caller holds RenderLock; parks the controller without changing device sleep or frontlight.
   void controllerIdle();
+  // Optional hooks invoked around long e-ink BUSY waits (>20 ms) when no SPI bytes are on the bus.
+  void setBusyWaitHooks(void (*beginHook)(), void (*endHook)());
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;

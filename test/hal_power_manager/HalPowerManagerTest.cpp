@@ -167,3 +167,30 @@ TEST_F(HalPowerManagerTest, FailedFrequencyChangeCanBeRetried) {
   powerManager.setPowerSaving(true);
   EXPECT_EQ(power_test::frequency, HalPowerManager::LOW_POWER_FREQ);
 }
+
+TEST_F(HalPowerManagerTest, BusyWaitPowerSavingDropsClockUnderLockAndRestores) {
+  HalPowerManager::Lock lock;
+  EXPECT_EQ(power_test::frequency, 160);
+  powerManager.enterBusyWaitPowerSaving();
+  EXPECT_EQ(power_test::frequency, HalPowerManager::LOW_POWER_FREQ);
+  // Idle polling from the main loop must not cancel busy-wait throttling while locked.
+  powerManager.setPowerSaving(true);
+  EXPECT_EQ(power_test::frequency, HalPowerManager::LOW_POWER_FREQ);
+  powerManager.exitBusyWaitPowerSaving();
+  EXPECT_EQ(power_test::frequency, 160);
+}
+
+TEST_F(HalPowerManagerTest, BusyWaitPowerSavingYieldsToActivityAndWifi) {
+  HalPowerManager::Lock lock;
+  powerManager.enterBusyWaitPowerSaving();
+  EXPECT_EQ(power_test::frequency, HalPowerManager::LOW_POWER_FREQ);
+  powerManager.setPowerSaving(false);
+  EXPECT_EQ(power_test::frequency, 160);
+  powerManager.exitBusyWaitPowerSaving();
+  EXPECT_EQ(power_test::frequency, 160);
+
+  WiFi.value = WIFI_MODE_STA;
+  powerManager.enterBusyWaitPowerSaving();
+  EXPECT_EQ(power_test::frequency, 160);
+  powerManager.exitBusyWaitPowerSaving();
+}

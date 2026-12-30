@@ -1749,6 +1749,10 @@ void setup() {
   // only on screens that explicitly allow the fallback.
   gpio.setSharedConfirmPowerShortPressEmitsPower(true);
   powerManager.begin();
+#ifndef SIMULATOR
+  display.setBusyWaitHooks([] { powerManager.enterBusyWaitPowerSaving(); },
+                           [] { powerManager.exitBusyWaitPowerSaving(); });
+#endif
 #if FREEINK_DEVICE_PICCO
   powerManager.restoreBatteryAfterSleep(usbSleepWake);
 #endif
