@@ -6,6 +6,17 @@ namespace glyphBitmap {
 
 constexpr int scaledExtent(int source, int scale256) { return (source * scale256 + 255) / 256; }
 
+// 2bpp level (0 white .. 3 black) of a pixel of a glyph enlarged by scale256/256 >= 1,
+// from interpolated coverage in 16.16 (0 .. 3 << 16). Interpolation widens the one-pixel
+// edge to about scale pixels; steepening the ramp by scale around half coverage keeps
+// the outline in place and the edge about one pixel wide.
+constexpr uint8_t upscaledLevel(const int32_t coverage, const int scale256) {
+  constexpr int32_t half = 3 << 15;
+  // Drop-cap layout clamps to this range; clamping here also bounds the product.
+  const int32_t steep = half + (coverage - half) * std::clamp(scale256, 256, 4096) / 256;
+  return static_cast<uint8_t>((std::clamp(steep, int32_t{0}, int32_t{3 << 16}) + (1 << 15)) >> 16);
+}
+
 // Bilinearly sample the original glyph at the centres of the destination
 // pixels. Quantizing once to four coverage levels also preserves the old
 // half-coverage threshold when only levels 2 and 3 are painted in B/W mode.
@@ -48,7 +59,7 @@ inline void drawScaled(const uint8_t* bitmap, int width, int height, int scale25
       const int fx = (sx >> 8) & 0xff;
       const int upper = sample(x0, y0) * (256 - fx) + sample(x0 + 1, y0) * fx;
       const int lower = sample(x0, y0 + 1) * (256 - fx) + sample(x0 + 1, y0 + 1) * fx;
-      const uint8_t ink = (upper * (256 - fy) + lower * fy + (1 << 15)) >> 16;
+      const uint8_t ink = upscaledLevel(upper * (256 - fy) + lower * fy, scale256);
       paint(target.buffer, destination, ink, levels, clearLevels);
     }
   }

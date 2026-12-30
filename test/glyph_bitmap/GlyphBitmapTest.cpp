@@ -180,9 +180,10 @@ TEST(GlyphBitmap, StrongerTextRetainsGrayEdgesAndSolidCores) {
 }
 
 TEST(ScaledGlyphBitmap, EmitsBothEdgeShadesWithMatchingGrayscaleBaseAndPreservesMonochrome) {
-  // At 2x, one black source pixel to the right of one white source pixel
-  // becomes [white, light, dark, dark] on both destination rows.
-  const uint8_t bitmap[] = {0x30};
+  // At 2x with edge sharpening, a [light, black] anti-aliased source pair becomes
+  // [white, light, dark, dark] on both destination rows, while binary [white, black]
+  // stays monochrome [white, white, dark, dark].
+  const uint8_t bitmap[] = {0x70};
   const auto render = [&](Plane plane, bool antialias, bool twoBit = true, bool absolute = false, bool black = true,
                           uint8_t darkness = 0) {
     const uint8_t background = plane == Plane::BW || absolute ? 0xff : 0x00;
@@ -207,6 +208,30 @@ TEST(ScaledGlyphBitmap, EmitsBothEdgeShadesWithMatchingGrayscaleBaseAndPreserves
   EXPECT_EQ(render(Plane::GrayLSB, true, true, true, false), 0xcf);
   EXPECT_EQ(render(Plane::GrayMSB, true, true, false, true, 2), 0x40);
   EXPECT_EQ(render(Plane::GrayLSB, true, true, false, true, 2), 0x40);
+}
+
+// Coverage of the four destination pixel centres across a one-pixel source edge
+// (white to black) enlarged 4x: 1/8, 3/8, 5/8 and 7/8 of full black.
+TEST(ScaledGlyphBitmap, EnlargedEdgeStaysSharp) {
+  constexpr int32_t black = 3 << 16;
+  const int32_t ramp[] = {black / 8, black * 3 / 8, black * 5 / 8, black * 7 / 8};
+  int levels[4];
+  for (int i = 0; i < 4; ++i) levels[i] = glyphBitmap::upscaledLevel(ramp[i], 4 * 256);
+  // Rounding the coverage alone would give 0 1 2 3, a three-pixel gray edge.
+  EXPECT_EQ(std::vector<int>(levels, levels + 4), (std::vector<int>{0, 0, 3, 3}));
+  // Half coverage, on the outline itself, rounds to dark gray.
+  EXPECT_EQ(glyphBitmap::upscaledLevel(black / 2, 4 * 256), 2);
+}
+
+// At scale 1 (or below) the level is the rounded coverage; solid areas stay solid at any scale.
+TEST(ScaledGlyphBitmap, UpscaledLevelKeepsCoverageAtScaleOne) {
+  for (int32_t coverage = 0; coverage <= (3 << 16); coverage += 4096) {
+    EXPECT_EQ(glyphBitmap::upscaledLevel(coverage, 256), (coverage + (1 << 15)) >> 16);
+    EXPECT_EQ(glyphBitmap::upscaledLevel(coverage, 128), (coverage + (1 << 15)) >> 16);
+  }
+  EXPECT_EQ(glyphBitmap::upscaledLevel(0, 4096), 0);
+  EXPECT_EQ(glyphBitmap::upscaledLevel(3 << 16, 4096), 3);
+  EXPECT_EQ(glyphBitmap::upscaledLevel(3 << 16, 65535), 3);
 }
 
 TEST(ScaledGlyphBitmap, TiledRenderingMatchesWholePlaneAcrossRotationAndClipping) {
