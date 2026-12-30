@@ -2279,11 +2279,12 @@ static bool handleSlideSwitch() {
 #endif
 
 // Adapted from Justin Mitchell, CrossPoint #4494. The A4 driver keeps panel
-// power on for 500 ms after a completed refresh; the X3 UC8253 driver parks
-// its HV booster after 2 s of idle while preserving controller RAM.
+// power on for 500 ms after a completed refresh; the X3 UC8253 and X4 Classic
+// / X4 Pro UltraChip drivers park their HV booster after 2 s of idle while
+// preserving controller RAM.
 static void idleDisplayWhileAwake() {
-#if FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_X3
-#if !FREEINK_DEVICE_EEGO_A4
+#if FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_X4PRO
+#if !FREEINK_DEVICE_EEGO_A4 && !FREEINK_DEVICE_X4CLASSIC && !FREEINK_DEVICE_X4PRO
   if (!gpio.deviceIsX3()) return;
 #endif
   RenderLock lock(RenderLock::Mode::Try);

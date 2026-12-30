@@ -98,12 +98,23 @@ int main() {
  busy = false; idleDisplayWhileAwake(); assert(calls == 1 && HalPowerManager::Lock::active == 0);
 }
 '''
+x4_s3_checks = r'''
+int main() {
+ BoardConfig::eegoA4 = false;
+ gpio.x3 = false;
+ display.needsIdle = false; idleDisplayWhileAwake(); assert(calls == 0);
+ display.needsIdle = true; busy = true; idleDisplayWhileAwake(); assert(calls == 0);
+ busy = false; idleDisplayWhileAwake(); assert(calls == 1 && HalPowerManager::Lock::active == 0);
+}
+'''
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
-    for a4, x3, test in (
-        (1, 0, checks),
-        (0, 1, x3_checks),
-        (0, 0, '''int main() {
+    for a4, x3, x4c, x4p, test in (
+        (1, 0, 0, 0, checks),
+        (0, 1, 0, 0, x3_checks),
+        (0, 0, 1, 0, x4_s3_checks),
+        (0, 0, 0, 1, x4_s3_checks),
+        (0, 0, 0, 0, '''int main() {
           idleDisplayWhileAwake(); now = 100000;
           idleDisplayWhileAwake(); idleDisplayWhileAwake(); assert(calls == 0);
         }'''),
@@ -111,6 +122,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (tmp / 'test.cpp').write_text(harness + production + test)
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
                         f'-DFREEINK_DEVICE_EEGO_A4={a4}', f'-DFREEINK_DEVICE_X3={x3}',
+                        f'-DFREEINK_DEVICE_X4CLASSIC={x4c}', f'-DFREEINK_DEVICE_X4PRO={x4p}',
                         str(tmp / 'test.cpp'), '-o', str(tmp / 'test')], check=True)
         subprocess.run([str(tmp / 'test')], check=True)
-print('EEGO and X3 driver-owned idle timing, USB routing, lock exclusion and non-target isolation passed')
+print('EEGO, X3, and X4 S3 driver-owned idle timing, USB routing, lock exclusion and non-target isolation passed')
