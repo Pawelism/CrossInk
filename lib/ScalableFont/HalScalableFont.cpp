@@ -302,7 +302,9 @@ struct Runtime {
     if (workspace) return true;
     beginError = FontLoadError::Memory;
     // Persistent PSRAM arenas bound all FreeType scratch and cached coverage;
-    // neither belongs on the render stack or in scarce internal DRAM.
+    // keep the ~28 KiB hot lookup tables in internal DRAM when headroom allows
+    // so glyph metric/kerning/bitmap probes avoid thrashing S3's 32 KiB L1 cache.
+    constexpr size_t InternalTableReserveBytes = 96 * 1024;
     HeapByteBuffer w;
     HeapByteBuffer p;
     HeapByteBuffer region0;
@@ -310,7 +312,15 @@ struct Runtime {
     size_t workspaceBytes = 0;
     for (const size_t candidate : WorkspaceOptions) {
       w = makeAlignedByteBufferNoThrow(candidate, Pool);
-      if (w) p = makeAlignedByteBufferNoThrow(CacheTableBytes, Pool);
+      if (w) {
+#ifndef SIMULATOR
+        const auto internal = byteHeapSnapshot(MemoryPool::Internal);
+        if (internal.free >= CacheTableBytes + InternalTableReserveBytes && internal.largest >= CacheTableBytes) {
+          p = makeAlignedByteBufferNoThrow(CacheTableBytes, MemoryPool::Internal);
+        }
+#endif
+        if (!p) p = makeAlignedByteBufferNoThrow(CacheTableBytes, Pool);
+      }
       if (p) region0 = makeAlignedByteBufferNoThrow(PixelRegionBytes, Pool);
       if (region0) region1 = makeAlignedByteBufferNoThrow(PixelRegionBytes, Pool);
       if (w && p && region0 && region1) {
