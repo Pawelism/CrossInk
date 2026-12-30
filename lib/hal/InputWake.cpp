@@ -7,6 +7,7 @@
 #include <BoardConfig.h>
 #include <Logging.h>
 #include <driver/gpio.h>
+#include <esp_sleep.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -348,6 +349,128 @@ void InputWake::setSharedConfirmPowerShortPressEmitsPower(bool enabled) {
   if (modeMutex) xSemaphoreGive(modeMutex);
 }
 
+InputWake::LightSleepResult InputWake::lightSleep(const uint32_t timeoutMs) {
+#if defined(CONFIG_SOC_LIGHT_SLEEP_SUPPORTED) && CONFIG_SOC_LIGHT_SLEEP_SUPPORTED
+  if (timeoutMs == 0 || wakePins == 0 || !allDigitalPinsInterruptBacked ||
+      BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalButtons) {
+    return LightSleepResult::NotEntered;
+  }
+  if (hasQueuedFrames() || hasPendingButtons() || hasPendingEdge()) {
+    return LightSleepResult::WokeByInput;
+  }
+
+  const auto& board = BoardConfig::ACTIVE;
+  const auto wakeLevelForPin = [&](const uint8_t pin) -> gpio_int_type_t {
+    if (board.input.power >= 0 && pin == static_cast<uint8_t>(board.input.power) && board.input.powerActiveHigh) {
+      return GPIO_INTR_HIGH_LEVEL;
+    }
+    return GPIO_INTR_LOW_LEVEL;
+  };
+  const auto pinIsPressed = [&](const uint8_t pin) -> bool {
+    const int activeLevel = wakeLevelForPin(pin) == GPIO_INTR_HIGH_LEVEL ? 1 : 0;
+    return gpio_get_level(static_cast<gpio_num_t>(pin)) == activeLevel;
+  };
+
+  uint64_t maskedPins = 0;
+  uint64_t armedWakePins = 0;
+  bool inputDetected = false;
+  bool setupOk = true;
+
+  // Mask runtime CPU edge interrupts BEFORE switching to level-triggered light
+  // sleep wakeups so a held button cannot trap the CPU in a level interrupt storm.
+  for (uint8_t pin = 0; pin < 64; ++pin) {
+    const uint64_t bit = uint64_t{1} << pin;
+    if (!(wakePins & bit)) continue;
+    const auto gpioPin = static_cast<gpio_num_t>(pin);
+    if (gpio_intr_disable(gpioPin) != ESP_OK) {
+      setupOk = false;
+      break;
+    }
+    maskedPins |= bit;
+    if (pinIsPressed(pin)) {
+      inputDetected = true;
+      break;
+    }
+    if (gpio_wakeup_enable(gpioPin, wakeLevelForPin(pin)) != ESP_OK) {
+      setupOk = false;
+      break;
+    }
+    armedWakePins |= bit;
+  }
+
+  if (setupOk && !inputDetected) {
+    if (esp_sleep_enable_gpio_wakeup() != ESP_OK ||
+        esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(timeoutMs) * 1000ULL) != ESP_OK) {
+      setupOk = false;
+    }
+  }
+
+  esp_err_t sleepErr = ESP_FAIL;
+  esp_sleep_wakeup_cause_t wakeCause = ESP_SLEEP_WAKEUP_UNDEFINED;
+  if (setupOk && !inputDetected) {
+    // Hold board peripheral and SD power-enable latches across light sleep so
+    // the panel rail (GPIO1) and active-low SDMMC gate (GPIO6) cannot glitch.
+    const int8_t holdPins[3] = {board.power.latch0, board.power.latch1, board.sd.powerEnable};
+    uint64_t heldMask = 0;
+    for (const int8_t pin : holdPins) {
+      if (pin < 0 || pin >= 64) continue;
+      const uint64_t bit = uint64_t{1} << pin;
+      if (heldMask & bit) continue;
+      if (gpio_hold_en(static_cast<gpio_num_t>(pin)) == ESP_OK) heldMask |= bit;
+    }
+
+    sleepErr = esp_light_sleep_start();
+    wakeCause = esp_sleep_get_wakeup_cause();
+
+    for (uint8_t pin = 0; pin < 64; ++pin) {
+      if (heldMask & (uint64_t{1} << pin)) gpio_hold_dis(static_cast<gpio_num_t>(pin));
+    }
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  } else {
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  }
+
+  // Always restore edge-triggered interrupts on every pin we touched.
+  for (uint8_t pin = 0; pin < 64; ++pin) {
+    const uint64_t bit = uint64_t{1} << pin;
+    const auto gpioPin = static_cast<gpio_num_t>(pin);
+    if (armedWakePins & bit) gpio_wakeup_disable(gpioPin);
+    if (maskedPins & bit) {
+      gpio_set_intr_type(gpioPin, GPIO_INTR_ANYEDGE);
+      gpio_intr_enable(gpioPin);
+    }
+  }
+
+  if (!inputDetected) {
+    if (wakeCause == ESP_SLEEP_WAKEUP_GPIO) {
+      inputDetected = true;
+    } else {
+      for (uint8_t pin = 0; pin < 64; ++pin) {
+        if ((wakePins & (uint64_t{1} << pin)) && pinIsPressed(pin)) {
+          inputDetected = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (inputDetected) {
+    // Immediately wake priority-2 ButtonCapture so it samples and debounces the
+    // button press that interrupted light sleep.
+    if (sampleSignal) xSemaphoreGive(sampleSignal);
+    if (wakeSignal) xSemaphoreGive(wakeSignal);
+    return LightSleepResult::WokeByInput;
+  }
+  if (!setupOk || sleepErr != ESP_OK) {
+    return LightSleepResult::NotEntered;
+  }
+  return LightSleepResult::WokeByTimer;
+#else
+  (void)timeoutMs;
+  return LightSleepResult::NotEntered;
+#endif
+}
+
 #else
 bool InputWake::begin() { return false; }
 bool InputWake::wait(const uint32_t timeoutMs, InputManager&) {
@@ -364,4 +487,5 @@ ButtonInputBuffer::Frame InputWake::takeFrame() { return {}; }
 void InputWake::setSharedConfirmPowerShortPressEmitsPower(bool enabled) {
   InputManager::setSharedConfirmPowerShortPressEmitsPower(enabled);
 }
+InputWake::LightSleepResult InputWake::lightSleep(uint32_t) { return LightSleepResult::NotEntered; }
 #endif

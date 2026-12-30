@@ -180,6 +180,11 @@ void HalGPIO::begin() {
 }
 
 bool HalGPIO::waitForInput(const uint32_t timeoutMs) { return InputWake::wait(timeoutMs, inputMgr); }
+bool HalGPIO::lightSleep(const uint32_t timeoutMs, bool& wokeByInput) {
+  const auto result = InputWake::lightSleep(timeoutMs);
+  wokeByInput = (result == InputWake::LightSleepResult::WokeByInput);
+  return result != InputWake::LightSleepResult::NotEntered;
+}
 void HalGPIO::startButtonCapture() { InputWake::startCapture(); }
 void HalGPIO::stopButtonCapture() { InputWake::stopCapture(); }
 uint32_t HalGPIO::buttonSampleTime() const { return InputWake::capturing() ? buttonFrame.timestamp : millis(); }

@@ -177,6 +177,16 @@ void HalPowerManager::exitBusyWaitPowerSaving() {
   xSemaphoreGive(modeMutex);
 }
 
+bool HalPowerManager::canEnterLightSleep() const {
+  if (normalFreq <= 0 || modeMutex == nullptr) return false;
+  if (WiFi.getMode() != WIFI_MODE_NULL) return false;
+  xSemaphoreTake(modeMutex, portMAX_DELAY);
+  const bool graceActive = graceDurationMs != 0 && static_cast<uint32_t>(millis() - graceStartedMs) < graceDurationMs;
+  const bool allowed = lockCount == 0 && !graceActive && !busyWaitThrottled;
+  xSemaphoreGive(modeMutex);
+  return allowed;
+}
+
 void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
 #if FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_PICCO
   // The light and touch share I2C. Turn the light off before touch releases it.

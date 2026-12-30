@@ -68,6 +68,8 @@ class HalPowerManager {
   // Temporarily lower CPU frequency during long e-ink BUSY waits (>20 ms) even while Lock is held.
   void enterBusyWaitPowerSaving();
   void exitBusyWaitPowerSaving();
+  // True when no Lock, grace window, busy-wait throttle, or Wi-Fi radio prevents CPU light sleep.
+  bool canEnterLightSleep() const;
 
   // Setup wake up GPIO and enter deep sleep
   // Should be called inside main loop() to handle the lockCount

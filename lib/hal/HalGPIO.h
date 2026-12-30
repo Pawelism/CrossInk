@@ -105,6 +105,9 @@ class HalGPIO {
   bool hasPendingButtonInput() const;
   // Returns early on a hardware input edge; retains timed polling as fallback.
   bool waitForInput(uint32_t timeoutMs);
+  // Enter hardware light sleep for up to timeoutMs on supported digital-button
+  // boards. Returns true when light sleep ran (or detected input immediately).
+  bool lightSleep(uint32_t timeoutMs, bool& wokeByInput);
   bool isPressed(uint8_t buttonIndex) const;
   bool wasPressed(uint8_t buttonIndex) const;
   bool wasAnyPressed() const;

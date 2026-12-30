@@ -23,6 +23,12 @@ class InputWake {
   // without running the full reader loop or consuming input/gesture events.
   static bool wait(uint32_t timeoutMs, InputManager& input);
 
+  enum class LightSleepResult : uint8_t { NotEntered, WokeByTimer, WokeByInput };
+  // Enter hardware light sleep for up to timeoutMs on all-digital GPIO button
+  // boards, waking immediately on any button press. Restores GPIO edge ISRs
+  // and signals ButtonCapture before returning.
+  static LightSleepResult lightSleep(uint32_t timeoutMs);
+
   // Start after board setup and wake verification. A button-only SDK decoder
   // keeps capturing while the UI is busy; touch remains main-loop owned.
   static bool startCapture();

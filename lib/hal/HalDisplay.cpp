@@ -32,6 +32,22 @@ bool retainedGrayscaleOverlayIfSupported(Display& display, uint16_t x, uint16_t 
   }
   return false;
 }
+
+template <typename Display>
+bool needsControllerIdleIfSupported(const Display& display) {
+  if constexpr (requires { display.needsControllerIdle(); }) {
+    return display.needsControllerIdle();
+  }
+  return false;
+}
+
+template <typename Display>
+bool isControllerActiveIfSupported(const Display& display) {
+  if constexpr (requires { display.isControllerActive(); }) {
+    return display.isControllerActive();
+  }
+  return false;
+}
 }  // namespace
 
 // Global HalDisplay instance
@@ -373,7 +389,15 @@ bool HalDisplay::needsControllerIdle() const {
 #ifdef SIMULATOR
   return false;
 #else
-  return einkDisplay.needsControllerIdle();
+  return needsControllerIdleIfSupported(einkDisplay);
+#endif
+}
+
+bool HalDisplay::isControllerActive() const {
+#ifdef SIMULATOR
+  return false;
+#else
+  return isControllerActiveIfSupported(einkDisplay);
 #endif
 }
 

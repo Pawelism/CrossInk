@@ -2306,6 +2306,38 @@ static void idleDisplayWhileAwake() {
 #endif
 }
 
+#if !defined(SIMULATOR) && FREEINK_DEVICE_X4CLASSIC
+// Put X4 Classic (ESP32-S3R8 + OPI PSRAM half-sleep, 7 active-low RTC buttons,
+// no touch/frontlight) into light sleep while truly idle between page turns.
+// Caller must hold RenderLock so the render task cannot race SPI/panel state.
+static bool tryX4ClassicLightSleep(const uint32_t maxSleepMs, const bool usbConnected,
+                                   const unsigned long sleepTimeoutMs, const unsigned long lastActivityMs) {
+  constexpr uint32_t MIN_LIGHT_SLEEP_MS = 250;
+  constexpr uint32_t MAX_LIGHT_SLEEP_CHUNK_MS = 4000;
+  if (!BoardConfig::isX4Classic() || maxSleepMs < MIN_LIGHT_SLEEP_MS || usbConnected) return false;
+#ifdef ENABLE_SERIAL_LOG
+  // Keep USB-CDC serial console alive while attached to a host computer.
+  if (Serial) return false;
+#endif
+  if (gpio.isUsbConnected() || !powerManager.canEnterLightSleep()) return false;
+  if (display.needsControllerIdle() || display.isControllerActive()) return false;
+
+  uint32_t sleepMs = std::min<uint32_t>(maxSleepMs, MAX_LIGHT_SLEEP_CHUNK_MS);
+  if (sleepTimeoutMs > 0) {
+    const unsigned long elapsed = millis() - lastActivityMs;
+    if (elapsed >= sleepTimeoutMs) return false;
+    const unsigned long remaining = sleepTimeoutMs - elapsed;
+    if (remaining < sleepMs) sleepMs = static_cast<uint32_t>(remaining);
+  }
+  if (sleepMs < MIN_LIGHT_SLEEP_MS) return false;
+
+  bool wokeByInput = false;
+  if (!gpio.lightSleep(sleepMs, wokeByInput)) return false;
+  if (wokeByInput) powerManager.setPowerSaving(false);
+  return true;
+}
+#endif
+
 static bool buttonOrTouchActivity() {
 #if CROSSINK_APP_CAP_TOUCH
   if (gpio.wasTouchActivity()) return true;
@@ -2617,6 +2649,15 @@ void loop() {
     // the locked activity or let a long wait extend the Quick Lock timeout.
     const bool idle = canIdle() && !x4ProHomeKeyTapPending;
     powerManager.setPowerSaving(idle);
+#if !defined(SIMULATOR) && FREEINK_DEVICE_X4CLASSIC
+    if (idle && BoardConfig::isX4Classic() && !gpio.isUsbConnectedCached()) {
+      const uint32_t qlLightSleepMs = buttonShortcutController.quickLockWaitMs(millis(), sleepTimeoutMs, 4000u);
+      RenderLock lock(RenderLock::Mode::Try);
+      if (lock.ownsLock() && tryX4ClassicLightSleep(qlLightSleepMs, false, 0, lastActivityTime)) {
+        return;
+      }
+    }
+#endif
     waitForInput(buttonShortcutController.quickLockWaitMs(millis(), sleepTimeoutMs, idle ? idleWaitMs : 10));
     return;
   }
@@ -2767,6 +2808,16 @@ void loop() {
                               SETTINGS.tiltPageTurn != CrossPointTiltPageTurn::TILT_OFF &&
                               activityManager.isReaderActivity();
       waitMs = activityManager.limitIdleWait(millis(), tiltActive ? std::min<uint32_t>(50, idleWaitMs) : idleWaitMs);
+#if !defined(SIMULATOR) && FREEINK_DEVICE_X4CLASSIC
+      if (!tiltActive && !usbConnected && (!keepAwake || activityManager.isEpubReaderActive()) &&
+          BoardConfig::isX4Classic()) {
+        const uint32_t lsWaitMs = activityManager.limitIdleWait(millis(), 4000u);
+        powerManager.setPowerSaving(true);
+        if (tryX4ClassicLightSleep(lsWaitMs, usbConnected, sleepTimeoutMs, lastActivityTime)) {
+          return;
+        }
+      }
+#endif
     }
   }
   if (skipLoopDelay) {

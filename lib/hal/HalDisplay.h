@@ -103,6 +103,8 @@ class HalDisplay {
   void deepSleep();
   // True when controllerIdle() has pending SPI power-down work (no SPI traffic).
   bool needsControllerIdle() const;
+  // True while panel analog/HV rails or an async refresh are still active.
+  bool isControllerActive() const;
   // Caller holds RenderLock; parks the controller without changing device sleep or frontlight.
   void controllerIdle();
   // Optional hooks invoked around long e-ink BUSY waits (>20 ms) when no SPI bytes are on the bus.
