@@ -196,10 +196,22 @@ static unsigned long lastInputTime = 0;
 // The EEGO A4 does this on every screen, as its stock firmware does: its panel
 // fuzzes and shows earlier screens when left powered. Its driver times the
 // power-off itself, 500 ms after the last refresh, whatever the input does.
+// Drivers that expose needsControllerIdle() (e.g. X3 UC8253, X4 UC8179/UC8279)
+// park their HV booster after two idle seconds while retaining controller RAM.
 static void idleDisplayWhileAwake() {
-  if (!BoardConfig::isEegoA4() && (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) return;
+  const bool driverIdlePending = display.needsControllerIdle();
+  if (!BoardConfig::isEegoA4() && !driverIdlePending &&
+      (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) {
+    return;
+  }
   RenderLock lock(RenderLock::Mode::Try);
-  if (lock.ownsLock()) display.controllerIdle();
+  if (!lock.ownsLock()) return;
+  if (driverIdlePending) {
+    HalPowerManager::Lock powerLock;  // Ensure normal APB clock for SPI CMD_POWER_OFF.
+    display.controllerIdle();
+    return;
+  }
+  display.controllerIdle();
 }
 
 // A silent restart is internal maintenance, so the light must come back exactly
@@ -1365,7 +1377,7 @@ void loop() {
   const bool userInput = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() ||
                          halTiltSensor.hadActivity() || remoteActed || mappedInputManager.hasRemoteClick();
   if (userInput) lastInputTime = millis();
-  idleDisplayWhileAwake();
+  if (!userInput || BoardConfig::isEegoA4()) idleDisplayWhileAwake();
   if (userInput || activityManager.preventAutoSleep() || debugWifiConnecting ||
       (debugWebServer && debugWebServer->isRunning())) {
     lastActivityTime = millis();         // Reset inactivity timer

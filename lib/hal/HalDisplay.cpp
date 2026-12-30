@@ -1,6 +1,16 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
 
+namespace {
+template <typename Display>
+bool needsControllerIdleIfSupported(const Display& d) {
+  if constexpr (requires { d.needsControllerIdle(); }) {
+    return d.needsControllerIdle();
+  }
+  return false;
+}
+}  // namespace
+
 // Global HalDisplay instance
 HalDisplay display;
 
@@ -95,6 +105,8 @@ void HalDisplay::setInverted(bool inverted) { einkDisplay.setInverted(inverted);
 bool HalDisplay::isInverted() const { return einkDisplay.isInverted(); }
 
 void HalDisplay::deepSleep() { einkDisplay.deepSleep(); }
+
+bool HalDisplay::needsControllerIdle() const { return needsControllerIdleIfSupported(einkDisplay); }
 
 void HalDisplay::controllerIdle() { einkDisplay.controllerIdle(); }
 

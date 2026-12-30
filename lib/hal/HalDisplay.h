@@ -133,6 +133,8 @@ class HalDisplay {
 #if FREEINK_DEVICE_EEGO_A4
   uint8_t calibrateVcom() { return einkDisplay.calibrateVcom(); }
 #endif
+  // True when controllerIdle() has pending SPI power-down work (no SPI traffic).
+  bool needsControllerIdle() const;
   // Power the panel down between frames, keeping its image; the next paint wakes it.
   void controllerIdle();
 
