@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -34,6 +35,23 @@
 namespace {
 constexpr int homeMenuMargin = 20;
 constexpr int homeMarginTop = 30;
+
+// Format a percentage with 0-2 decimal places using integer math instead of "%.*f%%".
+// Newlib keeps float-printf heap buffers for the task's lifetime, fragmenting the largest
+// free heap block when the reader status bar first renders during chapter layout.
+void formatProgressPercent(char* buf, const size_t len, const float value, const uint8_t decimals) {
+  const float clamped = std::isfinite(value) ? std::clamp(value, 0.0f, 100.0f) : 0.0f;
+  if (decimals == 0) {
+    const int scaled = static_cast<int>(clamped + 0.5f);
+    snprintf(buf, len, "%d%%", scaled);
+  } else if (decimals == 1) {
+    const int scaled = static_cast<int>(clamped * 10.0f + 0.5f);
+    snprintf(buf, len, "%d.%d%%", scaled / 10, scaled % 10);
+  } else {
+    const int scaled = static_cast<int>(clamped * 100.0f + 0.5f);
+    snprintf(buf, len, "%d.%02d%%", scaled / 100, scaled % 100);
+  }
+}
 
 }  // namespace
 
@@ -954,11 +972,11 @@ void BaseTheme::drawReaderStatusBar(const GfxRenderer& renderer, const ReaderSta
         return scratch;
       case ReaderStatusBarItem::BookProgressPercentage:
         if (!content.showProgress) return nullptr;
-        snprintf(scratch, len, "%.*f%%", static_cast<int>(config.percentageFormat), content.bookProgress);
+        formatProgressPercent(scratch, len, content.bookProgress, config.percentageFormat);
         return scratch;
       case ReaderStatusBarItem::ChapterProgressPercentage:
         if (!content.showProgress || (content.chapterProgress < 0 && content.chapterPageCount <= 0)) return nullptr;
-        snprintf(scratch, len, "%.*f%%", static_cast<int>(config.percentageFormat), chapterProgress);
+        formatProgressPercent(scratch, len, chapterProgress, config.percentageFormat);
         return scratch;
       case ReaderStatusBarItem::TitleBook:
         return content.bookTitle;

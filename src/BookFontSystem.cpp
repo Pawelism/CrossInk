@@ -135,7 +135,8 @@ void BookFontSystem::close() {
   remainingBytes_ = 4U * 1024U * 1024U;
   renderer_ = nullptr;
   book_ = nullptr;
-  cachePath_.clear();
+  // Swap, not clear(): this object is static, and a kept buffer would fragment the heap.
+  std::string().swap(cachePath_);
 }
 
 void BookFontSystem::ensure(Epub& epub, GfxRenderer& renderer, const bool enabled) {

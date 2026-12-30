@@ -723,10 +723,12 @@ void Epub::discoverCssFilesFromZip(ZipFile* sharedZip) {
 }
 
 void Epub::releaseCssFileList() {
-  // Stylesheet paths are one-shot cache-build scratch. Swap with an empty
-  // vector so hundreds of generator-emitted paths do not remain resident
-  // while the chapter itself is laid out.
+  // Stylesheet paths and NCX path are one-shot cache-build scratch. Swap with
+  // empty containers so they do not stay resident and fragment the heap while
+  // reading. Keep tocNavItem/tocGuideItem because isNavigationDocumentSpine()
+  // reads them while the book is open.
   std::vector<std::string>().swap(cssFiles);
+  std::string().swap(tocNcxItem);
 }
 
 Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild, const bool preserveExistingPartialOnFailure) const {
@@ -1173,6 +1175,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
   if (!tocParsed && !tocNcxItem.empty()) {
     tocParsed = parseTocNcxFile(sharedZip);
   }
+  std::string().swap(tocNcxItem);
 
   // Building book.bin and reading CSS can reopen the same ZIP path.
   indexingZip.close();
