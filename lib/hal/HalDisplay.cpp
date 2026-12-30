@@ -44,7 +44,7 @@ HalDisplay::HalDisplay() : einkDisplay(EPD_SCLK, EPD_MOSI, EPD_CS, EPD_DC, EPD_R
 HalDisplay::~HalDisplay() {}
 
 void HalDisplay::startBegin() {
-#if !defined(SIMULATOR) && FREEINK_DEVICE_X4PRO
+#if !defined(SIMULATOR) && (FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC)
   if (hardwareReady || beginDone) return;
   beginDone = xSemaphoreCreateBinaryStatic(&beginDoneStorage);
   // Initialization uses a temporary 6 KiB stack; it is returned before rendering.
@@ -135,7 +135,8 @@ void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen)
   }
 
   einkDisplay.displayBuffer(convertRefreshMode(mode), turnOffScreen);
-#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+#if !defined(SIMULATOR) && ((defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
+                            (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC))
   lastPaintWasPlainUi = !readerRefresh && !turnOffScreen && !einkDisplay.isInverted() && einkDisplay.displayCommitted();
 #endif
 }
@@ -219,13 +220,15 @@ void HalDisplay::refreshDisplay(HalDisplay::RefreshMode mode, bool turnOffScreen
 }
 
 void HalDisplay::rejectPlainUiBaseline() {
-#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+#if !defined(SIMULATOR) && ((defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
+                            (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC))
   lastPaintWasPlainUi = false;
 #endif
 }
 
 bool HalDisplay::hasPlainUiBaselineForReaderEntry() {
-#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+#if !defined(SIMULATOR) && ((defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
+                            (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC))
   HalSpiBus::Lock spiLock;
   const char* controller = getControllerName();
   return lastPaintWasPlainUi && controller && std::strcmp(controller, "UC8179") == 0 && !einkDisplay.isInverted() &&
@@ -236,7 +239,8 @@ bool HalDisplay::hasPlainUiBaselineForReaderEntry() {
 }
 
 void HalDisplay::setReaderRefresh(bool reading) {
-#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+#if !defined(SIMULATOR) && ((defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
+                            (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC))
   readerRefresh = reading;
 #endif
 #ifndef SIMULATOR

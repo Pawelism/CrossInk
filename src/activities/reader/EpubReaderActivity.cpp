@@ -1551,7 +1551,7 @@ BookReaderSettingsData loadBookReaderSettingsFile(const std::string& cachePath,
                                : version == PRE_PUBLISHER_FONTS_READER_SETTINGS_FILE_VERSION   ? (1U << 21) - 1
                                : version == PRE_TEXT_DARKNESS_READER_SETTINGS_FILE_VERSION     ? (1U << 22) - 1
                                : version == PRE_TWO_TONE_AA_READER_SETTINGS_FILE_VERSION       ? (1U << 23) - 1
-                               : version == PRE_RULED_LINES_READER_SETTINGS_FILE_VERSION       ? (1U << 24) - 1
+                               : version == PRE_RULED_LINES_READER_SETTINGS_FILE_VERSION ? (1U << 24) - 1
                                                                                          : ALL_READER_SETTING_OVERRIDES;
     ok = readU32(file, overrideMask) && (overrideMask & ~validMask) == 0;
     if (version == PRE_IMAGE_GRAYSCALE_READER_SETTINGS_FILE_VERSION) {
@@ -9161,7 +9161,8 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
   if (deferImageLoading) {
     needsImageGrayscale = false;
   }
-#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+#if !defined(SIMULATOR) && ((defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
+                            (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC))
   const bool quietBookSelection = updatePanel && fromBookSelection && openingFeedback.defersFirstOpenWork() &&
                                   !openingFeedback.hasDrawnOpeningNotice();
 #endif
@@ -9413,7 +9414,8 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
   // The UC8179 driver still enforces any resync of its own. Don't turn this
   // optional entry into a general fast refresh or use it after a gray/image
   // frame, visible loader, wake, manual refresh, or a mandatory 1-page cadence.
-#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+#if !defined(SIMULATOR) && ((defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
+                            (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC))
   const bool trySinglePassEntry = quietBookSelection && pagesUntilFullRefresh == 0 && !cleanImageBasePending &&
                                   !activeFootnotePreview && !pageHasImages && needsTextGrayscale &&
                                   SETTINGS.getRefreshFrequency() > 1 && renderer.combinesGrayscaleBase() &&

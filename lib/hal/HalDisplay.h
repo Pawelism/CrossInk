@@ -157,7 +157,8 @@ class HalDisplay {
  private:
   void beginHardware(bool skipInitPlaneFill = false);
   bool hardwareReady = false;
-#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+#if !defined(SIMULATOR) && ((defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
+                            (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC))
   bool lastPaintWasPlainUi = false;
   bool readerRefresh = false;
 #endif
