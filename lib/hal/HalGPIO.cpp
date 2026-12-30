@@ -20,6 +20,9 @@ namespace {
 constexpr char HW_NAMESPACE[] = "cphw";
 constexpr char NVS_KEY_DEV_OVERRIDE[] = "dev_ovr";  // 0=auto, 1=x4, 2=x3
 constexpr char NVS_KEY_DEV_CACHED[] = "dev_det";    // 0=unknown, 1=x4, 2=x3
+constexpr unsigned long BATTERY_USB_POLL_MS = 1000;
+constexpr unsigned long BATTERY_USB_IDLE_POLL_MS = 4000;
+constexpr unsigned long BATTERY_USB_IDLE_AFTER_MS = 5000;
 
 enum class NvsDeviceValue : uint8_t { Unknown = 0, X4 = 1, X3 = 2 };
 
@@ -230,9 +233,25 @@ void HalGPIO::update() {
   const uint8_t pageButtons = inputMgr.capacitivePageButtonMask();
   capacitivePagePressed = (pageButtons & ~previousCapacitivePageButtons) != 0;
   previousCapacitivePageButtons = pageButtons;
+  usbStateChanged = false;
+  const bool batteryBackedUsb = deviceIsX3() || BoardConfig::ACTIVE.usbDetect < 0;
+  const unsigned long now = millis();
+  if (batteryBackedUsb) {
+    bool active = wasAnyPressed() || wasAnyReleased() || wasTouchActivity() || capacitivePagePressed;
+    if (!active) {
+      for (uint8_t key = BTN_BACK; key <= BTN_POWER && !active; ++key) active = inputMgr.isPressed(key);
+    }
+    if (active) lastInputActivityMs = now;
+    const unsigned long pollIntervalMs = (!lastUsbConnected && now - lastInputActivityMs >= BATTERY_USB_IDLE_AFTER_MS)
+                                             ? BATTERY_USB_IDLE_POLL_MS
+                                             : BATTERY_USB_POLL_MS;
+    if (usbStateSampled && now - lastUsbPollMs < pollIntervalMs) return;
+  }
   const bool connected = isUsbConnected();
   usbStateChanged = (connected != lastUsbConnected);
   lastUsbConnected = connected;
+  lastUsbPollMs = now;
+  usbStateSampled = true;
 }
 
 bool HalGPIO::wasUsbStateChanged() const { return usbStateChanged; }

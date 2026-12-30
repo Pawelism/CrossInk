@@ -45,6 +45,9 @@ class HalGPIO {
 
   bool lastUsbConnected = false;
   bool usbStateChanged = false;
+  bool usbStateSampled = false;
+  unsigned long lastUsbPollMs = 0;
+  unsigned long lastInputActivityMs = 0;
   uint8_t previousCapacitivePageButtons = 0;
   bool capacitivePagePressed = false;
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
