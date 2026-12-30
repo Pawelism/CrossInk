@@ -143,6 +143,11 @@ class HalDisplay {
   void cleanupGrayscaleBuffers(const uint8_t* bwBuffer);
 
   void displayGrayBuffer(bool turnOffScreen = false);
+  // idleWork (not null) runs at most once while this call's waveform drives the panel:
+  // from the driver's idle hook (e.g. SSD1677 / EEGO A4), or immediately after a driver
+  // that returns early while BUSY (UC8179 / UC8279 X4 one-pass text AA).
+  // It must not touch the display or write the frame buffer, and runs with caller locks held.
+  void displayGrayBuffer(bool turnOffScreen, void (*idleWork)(void* ctx), void* ctx);
 
   // Tiled grayscale: stream one band of a plane (lsbPlane selects LSB/MSB RAM)
   // straight to the controller; supportsStripGrayscale() gates the path. See

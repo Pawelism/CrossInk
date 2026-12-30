@@ -48,6 +48,21 @@ bool isControllerActiveIfSupported(const Display& display) {
   }
   return false;
 }
+
+template <typename Display>
+void setRefreshIdleHookIfSupported(Display& display, void (*hook)(void* ctx), void* ctx) {
+  if constexpr (requires { display.setRefreshIdleHook(hook, ctx); }) {
+    display.setRefreshIdleHook(hook, ctx);
+  }
+}
+
+template <typename Display>
+bool isRefreshPendingIfSupported(const Display& display) {
+  if constexpr (requires { display.isRefreshPending(); }) {
+    return display.isRefreshPending();
+  }
+  return false;
+}
 }  // namespace
 
 // Global HalDisplay instance
@@ -336,6 +351,38 @@ void HalDisplay::displayGrayBuffer(bool turnOffScreen) {
   rejectPlainUiBaseline();
   HalSpiBus::Lock spiLock;
   einkDisplay.displayGrayBuffer(turnOffScreen);
+}
+
+void HalDisplay::displayGrayBuffer(bool turnOffScreen, void (*idleWork)(void* ctx), void* ctx) {
+  rejectPlainUiBaseline();
+#ifdef SIMULATOR
+  (void)idleWork;
+  (void)ctx;
+  einkDisplay.displayGrayBuffer(turnOffScreen);
+#else
+  struct IdleWork {
+    void (*run)(void* ctx);
+    void* ctx;
+    bool ran;
+  } work{idleWork, ctx, false};
+  bool pending = false;
+  {
+    HalSpiBus::Lock spiLock;
+    if (idleWork) {
+      setRefreshIdleHookIfSupported(
+          einkDisplay,
+          [](void* p) {
+            auto* w = static_cast<IdleWork*>(p);
+            w->ran = true;
+            w->run(w->ctx);
+          },
+          &work);
+    }
+    einkDisplay.displayGrayBuffer(turnOffScreen);
+    pending = isRefreshPendingIfSupported(einkDisplay);
+  }
+  if (idleWork && !work.ran && pending) idleWork(ctx);
+#endif
 }
 
 void HalDisplay::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* rows, uint16_t yStart, uint16_t numRows) {

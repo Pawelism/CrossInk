@@ -298,8 +298,10 @@ class EpubReaderActivity final : public Activity {
     }
   };
   PrerenderedPageCache prerenderedNextPage{};
+  int8_t lastPrerenderDirection = 1;
   bool spineHasClippings(int spineIndex) const;
-  bool canPrerenderNextPage(int nextPage, int fontId) const;
+  bool canPrerenderNextPage(int nextPage, int fontId, bool duringRefresh = false) const;
+  void prerenderAdjacentPage(int fontId, int direction, bool duringRefresh);
   void idlePrerenderNextPage();
   bool paceSampleWarmupPending = true;
   uint32_t sessionStartPaceMillis = 0;

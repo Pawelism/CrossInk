@@ -4033,6 +4033,14 @@ void GfxRenderer::displayGrayBuffer(const bool turnOffScreen) const {
   absoluteGrayPlanes = false;
 }
 
+void GfxRenderer::displayGrayBuffer(void (*idleWork)(void* ctx), void* ctx, const bool turnOffScreen) const {
+#if defined(CROSSINK_LANGUAGE_BENCHMARK)
+  language_benchmark::DisplayScope timing;
+#endif
+  display.displayGrayBuffer(fadingFix || turnOffScreen, idleWork, ctx);
+  absoluteGrayPlanes = false;
+}
+
 void GfxRenderer::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* scratch, int yStart, int numRows) const {
   // Guard the uint16_t casts below: a negative would wrap to a huge length.
   assert(yStart >= 0 && numRows > 0 && yStart <= static_cast<int>(panelHeight) - numRows);

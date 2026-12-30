@@ -45,7 +45,8 @@ inline bool allocateDeferredGrayscalePlanes(const GfxRenderer& renderer, Deferre
 // the caller takes its blocking path.
 template <typename PlaneFn>
 bool displayDeferredGrayscale(GfxRenderer& renderer, int& pagesUntilFullRefresh, DeferredGrayscalePlanes& planes,
-                              PlaneFn&& renderPlane, [[maybe_unused]] const bool pairTextPlanes = false) {
+                              PlaneFn&& renderPlane, [[maybe_unused]] const bool pairTextPlanes = false,
+                              void (*idleWork)(void* ctx) = nullptr, void* idleCtx = nullptr) {
   if (pagesUntilFullRefresh <= 1) return false;
   const bool combined = renderer.combinesGrayscaleBase();
   if (!combined && !renderer.supportsDeferredGrayscaleBase()) return false;
@@ -85,7 +86,10 @@ bool displayDeferredGrayscale(GfxRenderer& renderer, int& pagesUntilFullRefresh,
   if (!combined) renderer.waitRefreshComplete();
   if (ok) {
     renderer.copyGrayscalePlanes(lsb.get(), msb.get());
-    renderer.displayGrayBuffer();
+    if (idleWork)
+      renderer.displayGrayBuffer(idleWork, idleCtx);
+    else
+      renderer.displayGrayBuffer();
   }
   renderer.cleanupGrayscaleWithFrameBuffer();
   return true;
