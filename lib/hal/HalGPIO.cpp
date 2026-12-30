@@ -27,9 +27,9 @@ namespace {
 constexpr unsigned long BUTTON_DEBOUNCE_REPOLL_MS = 6;
 // Poll cadence adapted from Sichroteph/YACP commit
 // 6d1f10f4bae52d282a088f9b2e45aaac96da8377 (MIT).
-constexpr unsigned long X3_USB_POLL_MS = 1000;
-constexpr unsigned long X3_USB_IDLE_POLL_MS = 4000;
-constexpr unsigned long X3_USB_IDLE_AFTER_MS = 5000;
+constexpr unsigned long USB_POLL_MS = 1000;
+constexpr unsigned long USB_IDLE_POLL_MS = 4000;
+constexpr unsigned long USB_IDLE_AFTER_MS = 5000;
 
 // The X3-vs-X4 fingerprint (freeink::detectXteinkVerdict) only makes sense on
 // Xteink hardware; other boards keep their compile-time BoardConfig profile.
@@ -217,11 +217,15 @@ void HalGPIO::update() {
   }
 
   usbStateChanged = false;
+  const bool throttledUsb = deviceIsX3() || BoardConfig::ACTIVE.usbDetect < 0;
   const unsigned long now = millis();
   // Hold durations survive release. Only actual edges and held keys keep
-  // the gauge on the short polling interval.
+  // battery/USB polling on the short interval.
   bool active = wasAnyPressed() || wasAnyReleased();
-  if (deviceIsX3() && !active) {
+#if CROSSINK_APP_CAP_TOUCH
+  active = active || wasTouchActivity();
+#endif
+  if (throttledUsb && !active) {
     if (InputWake::capturing()) {
       active = buttonFrame.state != 0;
     } else {
@@ -231,9 +235,9 @@ void HalGPIO::update() {
   if (active) {
     lastInputActivityMs = now;
   }
-  const unsigned long x3UsbPollIntervalMs =
-      (!lastUsbConnected && now - lastInputActivityMs >= X3_USB_IDLE_AFTER_MS) ? X3_USB_IDLE_POLL_MS : X3_USB_POLL_MS;
-  if (deviceIsX3() && usbStateSampled && now - lastUsbPollMs < x3UsbPollIntervalMs) {
+  const unsigned long usbPollIntervalMs =
+      (!lastUsbConnected && now - lastInputActivityMs >= USB_IDLE_AFTER_MS) ? USB_IDLE_POLL_MS : USB_POLL_MS;
+  if (throttledUsb && usbStateSampled && now - lastUsbPollMs < usbPollIntervalMs) {
     return;
   }
 
@@ -402,9 +406,9 @@ static bool usbHostSofActive() {
   static unsigned long lastAdvanceMs = 0;
   static unsigned long lastPollMs = 0;
   static bool seeded = false;
-  if (!seeded || millis() - lastPollMs >= HOST_PRESENCE_MS) {
-    // At boot and after a polling gap, require fresh traffic. A frame received
-    // before the last unplug cannot distinguish cable power from a button wake.
+  if (!seeded) {
+    // At boot, require fresh traffic. A frame received before the last unplug
+    // cannot distinguish cable power from a button wake.
     seeded = true;
     lastAdvanceMs = 0;
     lastFrame = REG_READ(USB_SERIAL_JTAG_FRAM_NUM_REG);

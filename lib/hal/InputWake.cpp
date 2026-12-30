@@ -21,6 +21,7 @@ SemaphoreHandle_t wakeSignal = nullptr;
 StaticSemaphore_t sampleStorage, stoppedStorage, modeStorage;
 SemaphoreHandle_t sampleSignal = nullptr, stoppedSignal = nullptr, modeMutex = nullptr;
 uint64_t wakePins = 0;
+bool allDigitalPinsInterruptBacked = true;
 constexpr uint32_t ADC_POLL_MS = 10;
 constexpr uint32_t CAPTURE_STACK_BYTES = 2048;
 // A separate, never-begun decoder reads existing SDK button mappings without
@@ -51,7 +52,10 @@ bool addWakePin(const int8_t pin) {
   // Original ESP32 GPIO36/39 can produce false edges with ADC/Wi-Fi activity.
   // CrossInk's C3/S3 targets do not have that erratum; retain timed fallback
   // if a custom firmware board uses these original-ESP32 inputs.
-  if (pin == 36 || pin == 39) return true;
+  if (pin == 36 || pin == 39) {
+    allDigitalPinsInterruptBacked = false;
+    return true;
+  }
 #endif
   const uint64_t bit = uint64_t{1} << pin;
   if (wakePins & bit) return true;
@@ -169,18 +173,25 @@ void captureButtons(void*) {
     const bool sharedHeld = BoardConfig::ACTIVE.inputStyle == BoardConfig::InputStyle::DigitalConfirmPowerHold &&
                             captureDecoder.isPowerButtonPhysicallyPressed();
     const bool analogIdle = analog && !debouncing && !held && (now - lastActivityMs >= ANALOG_IDLE_AFTER_MS);
-    const uint32_t waitMs = debouncing || (analog && held)          ? 2
-                            : analogIdle                            ? ANALOG_IDLE_POLL_MS
-                            : analog || sharedHeld || wakePins == 0 ? 10
-                                                                    : 250;
-    const TickType_t ticks = pdMS_TO_TICKS(waitMs);
-    xSemaphoreTake(sampleSignal, ticks > 0 ? ticks : 1);
+    const bool eventDrivenIdle =
+        !analog && !debouncing && !held && !sharedHeld && wakePins != 0 && allDigitalPinsInterruptBacked;
+    if (eventDrivenIdle) {
+      xSemaphoreTake(sampleSignal, portMAX_DELAY);
+    } else {
+      const uint32_t waitMs = debouncing || (analog && held)          ? 2
+                              : analogIdle                            ? ANALOG_IDLE_POLL_MS
+                              : analog || sharedHeld || wakePins == 0 ? 10
+                                                                      : 250;
+      const TickType_t ticks = pdMS_TO_TICKS(waitMs);
+      xSemaphoreTake(sampleSignal, ticks > 0 ? ticks : 1);
+    }
   }
 }
 }  // namespace
 
 bool InputWake::begin() {
   if (wakePins != 0) return true;
+  allDigitalPinsInterruptBacked = true;
   const auto& board = BoardConfig::ACTIVE;
   if (wakeSignal == nullptr) wakeSignal = xSemaphoreCreateBinaryStatic(&wakeStorage);
   if (sampleSignal == nullptr) sampleSignal = xSemaphoreCreateBinaryStatic(&sampleStorage);
