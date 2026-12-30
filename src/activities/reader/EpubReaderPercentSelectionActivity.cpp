@@ -33,6 +33,27 @@ constexpr int kLargeStep = 10;
 constexpr unsigned long kLongPressMs = 1000;
 // Sentinel key values for the two non-digit keypad keys; digits use their own 0-9 value.
 constexpr int16_t kKeypadDot = -1;
+
+// Parse a keypad percentage string (digits plus at most one '.' and two fractional digits)
+// directly into centipercent without pulling strtof into the firmware.
+uint32_t parseKeypadPercentHundredths(const char* text) {
+  uint32_t whole = 0;
+  const char* p = text;
+  while (*p >= '0' && *p <= '9') {
+    whole = std::min<uint32_t>(whole * 10 + static_cast<uint32_t>(*p - '0'), 1000);
+    ++p;
+  }
+  uint32_t frac = 0;
+  if (*p == '.') {
+    ++p;
+    if (*p >= '0' && *p <= '9') {
+      frac = static_cast<uint32_t>(*p - '0') * 10;
+      ++p;
+      if (*p >= '0' && *p <= '9') frac += static_cast<uint32_t>(*p - '0');
+    }
+  }
+  return whole * 100 + frac;
+}
 constexpr int16_t kKeypadOk = -2;
 }  // namespace
 
@@ -216,7 +237,7 @@ void EpubReaderPercentSelectionActivity::appendDigit(const char digit) {
   if (mode == Mode::Percent) {
     const char* dot = static_cast<const char*>(std::memchr(entryText, '.', entryLen));
     if (dot != nullptr && (entryText + entryLen) - (dot + 1) >= 2) return;
-    if (std::strtof(candidate, nullptr) > 100.0f) return;
+    if (parseKeypadPercentHundredths(candidate) > 10000) return;
   } else {
     const unsigned long candidateValue = std::strtoul(candidate, nullptr, 10);
     if (candidateValue == 0 || candidateValue > maximum) return;
@@ -253,8 +274,7 @@ void EpubReaderPercentSelectionActivity::confirmKeypad() {
     if (mode == Mode::StablePage) {
       value = clampStablePage(static_cast<uint32_t>(std::strtoul(entryText, nullptr, 10)), maximum);
     } else {
-      const float parsed = std::strtof(entryText, nullptr);
-      value = static_cast<uint32_t>(std::lround(std::clamp(parsed, 0.0f, 100.0f) * 100.0f));
+      value = std::min<uint32_t>(parseKeypadPercentHundredths(entryText), 10000);
     }
   }
   confirm();

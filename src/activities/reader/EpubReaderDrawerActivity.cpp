@@ -2428,6 +2428,29 @@ void EpubReaderDrawerActivity::activateKeypadFocus() {
   }
 }
 
+namespace {
+// Parse a keypad percentage string (digits plus at most one '.' and two fractional digits)
+// directly into centipercent without pulling strtof into the firmware.
+uint32_t parseKeypadPercentHundredths(const char* text) {
+  uint32_t whole = 0;
+  const char* p = text;
+  while (*p >= '0' && *p <= '9') {
+    whole = std::min<uint32_t>(whole * 10 + static_cast<uint32_t>(*p - '0'), 1000);
+    ++p;
+  }
+  uint32_t frac = 0;
+  if (*p == '.') {
+    ++p;
+    if (*p >= '0' && *p <= '9') {
+      frac = static_cast<uint32_t>(*p - '0') * 10;
+      ++p;
+      if (*p >= '0' && *p <= '9') frac += static_cast<uint32_t>(*p - '0');
+    }
+  }
+  return whole * 100 + frac;
+}
+}  // namespace
+
 void EpubReaderDrawerActivity::appendKeypadDigit(const char digit) {
   if (entryLen >= sizeof(entryText) - 1) return;
   // Reject a digit that would push the typed value out of range, rather than let the
@@ -2442,7 +2465,7 @@ void EpubReaderDrawerActivity::appendKeypadDigit(const char digit) {
     // rounds away.
     const char* dot = static_cast<const char*>(std::memchr(entryText, '.', entryLen));
     if (dot != nullptr && (entryText + entryLen) - (dot + 1) >= 2) return;
-    if (std::strtof(candidate, nullptr) > 100.0f) return;
+    if (parseKeypadPercentHundredths(candidate) > 10000) return;
   } else if (state.pane == ReaderDrawerPane::StablePage) {
     // Page 0 does not exist; clampStablePage() would silently round it up to 1.
     const unsigned long candidateValue = std::strtoul(candidate, nullptr, 10);
@@ -2489,8 +2512,7 @@ void EpubReaderDrawerActivity::syncKeypadValue() {
   if (state.pane == ReaderDrawerPane::StablePage) {
     stablePage = clampStablePage(static_cast<uint32_t>(std::strtoul(entryText, nullptr, 10)), stablePageCount);
   } else if (state.pane == ReaderDrawerPane::Percent) {
-    const float parsed = std::strtof(entryText, nullptr);
-    percent = static_cast<int>(std::lround(std::clamp(parsed, 0.0f, 100.0f) * 100.0f));
+    percent = static_cast<int>(std::min<uint32_t>(parseKeypadPercentHundredths(entryText), 10000));
   }
 }
 

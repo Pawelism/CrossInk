@@ -3,8 +3,11 @@
 #include <ArduinoJson.h>
 #include <Epub.h>
 
+#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <system_error>
 #ifdef SIMULATOR
 #include <ArduinoJsonStringCompat.h>
 #endif
@@ -903,7 +906,11 @@ void KOReaderMetadata::loadExtended(Epub& epub) {
   isbn = std::move(metadata.isbn);
   asin = std::move(metadata.asin);
   series = std::move(metadata.series);
-  char* end = nullptr;
-  const float index = std::strtof(metadata.seriesIndex.c_str(), &end);
-  if (end != metadata.seriesIndex.c_str() && *end == '\0' && std::isfinite(index)) seriesIndex = index;
+  const char* begin = metadata.seriesIndex.data();
+  const char* end = begin + metadata.seriesIndex.size();
+  while (begin < end && std::isspace(static_cast<unsigned char>(*begin))) ++begin;
+  if (begin < end && *begin == '+' && (begin + 1 >= end || (begin[1] != '-' && begin[1] != '+'))) ++begin;
+  float index = 0.0f;
+  const auto parsed = std::from_chars(begin, end, index);
+  if (parsed.ec == std::errc{} && parsed.ptr == end && std::isfinite(index)) seriesIndex = index;
 }

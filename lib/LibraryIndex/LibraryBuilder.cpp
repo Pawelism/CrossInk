@@ -16,12 +16,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <system_error>
 
 #include "../../src/util/BookCacheUtils.h"
 #include "LibraryFileTypes.h"
@@ -88,12 +90,15 @@ constexpr size_t STAGE_STRIDE = sizeof(StagedEntry);
 // The all-ones value is reserved for missing or malformed metadata.
 uint32_t parseSeriesPosition(const std::string& text) {
   static_assert(std::numeric_limits<float>::is_iec559, "series positions require IEEE-754 floats");
-  if (text.empty()) return CLIX_UNKNOWN_SERIES_POSITION;
-  char* end = nullptr;
-  const float value = std::strtof(text.c_str(), &end);
-  const bool parsed = end != text.c_str();
-  while (std::isspace(static_cast<unsigned char>(*end))) ++end;
-  if (!parsed || *end != '\0' || !std::isfinite(value)) return CLIX_UNKNOWN_SERIES_POSITION;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  while (begin < end && std::isspace(static_cast<unsigned char>(*begin))) ++begin;
+  while (end > begin && std::isspace(static_cast<unsigned char>(end[-1]))) --end;
+  if (begin == end) return CLIX_UNKNOWN_SERIES_POSITION;
+  if (*begin == '+' && (begin + 1 >= end || (begin[1] != '-' && begin[1] != '+'))) ++begin;
+  float value = 0.0f;
+  const auto parsed = std::from_chars(begin, end, value);
+  if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value)) return CLIX_UNKNOWN_SERIES_POSITION;
   uint32_t bits = 0;
   static_assert(sizeof(bits) == sizeof(value), "series position needs a 32-bit float");
   const float normalized = value == 0 ? 0 : value;  // -0 and +0 have the same order.
