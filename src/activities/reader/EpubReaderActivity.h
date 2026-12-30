@@ -259,6 +259,48 @@ class EpubReaderActivity final : public Activity {
   std::unique_ptr<Page> takeCachedNeighborPage(int spineIndex, int pageNumber, Section::ReferenceTextInfo* outRefText);
   void storeCachedNeighborPage(int spineIndex, int pageNumber, std::unique_ptr<Page> page,
                                const Section::ReferenceTextInfo* refText);
+  // PSRAM-only pre-rendered 3-plane cache (BW + optional LSB/MSB AA masks) for
+  // currentPage + 1 (page body + ruling + publisher markers; status bar is
+  // drawn fresh on hit so battery, clock, and chapter counts stay live).
+  struct PrerenderedPageCache {
+    HeapByteBuffer bw;
+    HeapByteBuffer lsb;
+    HeapByteBuffer msb;
+    size_t bytes = 0;
+    bool valid = false;
+    int spineIndex = -1;
+    int pageNumber = -1;
+    uint32_t layoutSig = 0;
+    uint32_t sectionGen = 0;
+    const Section* sectionPtr = nullptr;
+    int fontId = 0;
+    int marginTop = 0;
+    int marginRight = 0;
+    int marginBottom = 0;
+    int marginLeft = 0;
+    GfxRenderer::Orientation orientation = GfxRenderer::Portrait;
+    uint8_t backgroundColor = 0xFF;
+    uint8_t textDarkness = 0;
+    uint8_t ruledLines = 0;
+    uint8_t lineHeightPercent = 0;
+    bool foregroundBlack = true;
+    bool displayInverted = false;
+    bool hasGrayPlanes = false;
+    bool twoToneTextAA = false;
+
+    void invalidate() { valid = false; }
+    void release() {
+      valid = false;
+      bw.reset();
+      lsb.reset();
+      msb.reset();
+      bytes = 0;
+    }
+  };
+  PrerenderedPageCache prerenderedNextPage{};
+  bool spineHasClippings(int spineIndex) const;
+  bool canPrerenderNextPage(int nextPage, int fontId) const;
+  void idlePrerenderNextPage();
   bool paceSampleWarmupPending = true;
   uint32_t sessionStartPaceMillis = 0;
   uint16_t sessionStartPaceSampleCount = 0;

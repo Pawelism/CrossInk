@@ -2976,6 +2976,7 @@ void EpubReaderActivity::onExit() {
   bookFontSystem.close();
 #endif
   clearNeighborPages();
+  prerenderedNextPage.release();
   section.reset();
   ComplexShaper::releaseAll();
   ComplexShaper::setDocumentLanguage("");
@@ -3541,6 +3542,7 @@ void EpubReaderActivity::clearNeighborPages() {
   for (auto& slot : cachedNeighborPages) {
     slot = {};
   }
+  prerenderedNextPage.invalidate();
 }
 
 void EpubReaderActivity::pruneNeighborPages(const int spineIndex, const int currentPage, const uint32_t layoutSig) {
@@ -3551,6 +3553,169 @@ void EpubReaderActivity::pruneNeighborPages(const int spineIndex, const int curr
       slot = {};
     }
   }
+  if (prerenderedNextPage.valid &&
+      (prerenderedNextPage.spineIndex != spineIndex || prerenderedNextPage.layoutSig != layoutSig ||
+       prerenderedNextPage.sectionPtr != section.get() || prerenderedNextPage.sectionGen != cachedNeighborSectionGen ||
+       std::abs(prerenderedNextPage.pageNumber - currentPage) > 1)) {
+    prerenderedNextPage.invalidate();
+  }
+}
+
+bool EpubReaderActivity::spineHasClippings(const int spineIndex) const {
+  if (!CLIPPINGS.hasClippings() || spineIndex < 0) return false;
+  for (const auto& clipping : CLIPPINGS.getClippings()) {
+    if (clipping.spineIndex == static_cast<uint16_t>(spineIndex)) return true;
+  }
+  return false;
+}
+
+bool EpubReaderActivity::canPrerenderNextPage(const int nextPage, const int fontId) const {
+  if (!psramHeapAvailable() || !section || section->isBuilding() || nextChapterBuild || activeFootnotePreview ||
+      automaticPageTurnActive || !renderer.hasFrameBuffer() || pageBufferStale.load(std::memory_order_relaxed) ||
+      quickActionsPopup.isActive() || deferredFootnoteBackDepth != 0 || pendingManualPageTurns.hasPending() ||
+      lastRenderCompleteMs == 0 || nextPage < 0 || nextPage >= section->pageCount || renderer.grayPlanesAreAbsolute() ||
+      renderer.isSdCardFont(fontId) || spineHasClippings(currentSpineIndex)) {
+    return false;
+  }
+  const size_t planeBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
+  if (planeBytes == 0) return false;
+  if (prerenderedNextPage.valid && prerenderedNextPage.spineIndex == currentSpineIndex &&
+      prerenderedNextPage.pageNumber == nextPage && prerenderedNextPage.layoutSig == section->layoutSignature() &&
+      prerenderedNextPage.sectionGen == cachedNeighborSectionGen && prerenderedNextPage.sectionPtr == section.get() &&
+      prerenderedNextPage.fontId == fontId && prerenderedNextPage.orientation == renderer.getOrientation() &&
+      prerenderedNextPage.backgroundColor == ReaderUtils::readerBackgroundColor() &&
+      prerenderedNextPage.textDarkness == SETTINGS.textDarkness &&
+      prerenderedNextPage.ruledLines == SETTINGS.ruledLines &&
+      prerenderedNextPage.lineHeightPercent == SETTINGS.lineHeightPercent &&
+      prerenderedNextPage.foregroundBlack == ReaderUtils::readerForegroundBlack() &&
+      prerenderedNextPage.displayInverted == renderer.isDisplayInverted() &&
+      prerenderedNextPage.twoToneTextAA == SETTINGS.twoToneTextAA && prerenderedNextPage.bytes == planeBytes) {
+    return false;
+  }
+  const Page* next = findCachedNeighborPage(currentSpineIndex, nextPage);
+  if (!next || next->hasImages()) return false;
+#if CROSSINK_SCALABLE_FONTS
+  if (auto* manager = renderer.getFontCacheManager(); manager && manager->isScalableFont(fontId)) {
+    if (!idleTtfReady.load(std::memory_order_relaxed) || section.get() != idleTtfSection ||
+        !idleTtfLookahead.matches(currentSpineIndex, section->currentPage) || fontId != idleTtfFont ||
+        idleTtfLookahead.targetPage(section->pageCount) == nextPage) {
+      return false;
+    }
+  }
+#endif
+  if (prerenderedNextPage.bytes != planeBytes || !prerenderedNextPage.bw) {
+    constexpr size_t PSRAM_PRERENDER_RESERVE = 256 * 1024;
+    const auto psram = byteHeapSnapshot(MemoryPool::Psram);
+    if (psram.free < 3 * planeBytes + PSRAM_PRERENDER_RESERVE || psram.largest < planeBytes) return false;
+  }
+  return true;
+}
+
+void EpubReaderActivity::idlePrerenderNextPage() {
+  if (!section || lastRenderCompleteMs == 0 ||
+      (millis() - lastRenderCompleteMs) < ReaderIdleSchedule::PREFETCH_DELAY_MS || mappedInput.hasPendingActivity() ||
+      readerInputWakePending()) {
+    return;
+  }
+  const int fontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
+  const int nextPage = section->currentPage + 1;
+  if (!canPrerenderNextPage(nextPage, fontId)) return;
+  const Page* next = findCachedNeighborPage(currentSpineIndex, nextPage);
+  if (!next || next->hasImages()) return;
+
+  const size_t planeBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
+  const bool foregroundBlack = ReaderUtils::readerForegroundBlack();
+  const uint8_t bgColor = ReaderUtils::readerBackgroundColor();
+  const ReaderUtils::ReaderRefreshScope readerRefresh(
+      renderer, ReaderUtils::ReaderRefreshScope::text(SETTINGS.twoToneTextAA), true);
+  const bool needsTextGrayscale = renderer.supportsTextGrayscale() && SETTINGS.textAntiAliasing && foregroundBlack &&
+                                  next->hasText() &&
+                                  !sdFontSystem.fontUsesMonochromeRaster(renderer, fontId, SETTINGS.sdFontFamilyName);
+
+  if (prerenderedNextPage.bytes != planeBytes || !prerenderedNextPage.bw ||
+      (needsTextGrayscale && (!prerenderedNextPage.lsb || !prerenderedNextPage.msb))) {
+    prerenderedNextPage.release();
+    constexpr size_t PSRAM_PRERENDER_RESERVE = 256 * 1024;
+    const size_t needed = (needsTextGrayscale ? 3u : 1u) * planeBytes;
+    const auto psram = byteHeapSnapshot(MemoryPool::Psram);
+    if (psram.free < needed + PSRAM_PRERENDER_RESERVE || psram.largest < planeBytes) return;
+    prerenderedNextPage.bw = makePsramByteBufferNoThrow(planeBytes);
+    if (needsTextGrayscale && prerenderedNextPage.bw) {
+      prerenderedNextPage.lsb = makePsramByteBufferNoThrow(planeBytes);
+      if (prerenderedNextPage.lsb) prerenderedNextPage.msb = makePsramByteBufferNoThrow(planeBytes);
+    }
+    if (!prerenderedNextPage.bw || (needsTextGrayscale && (!prerenderedNextPage.lsb || !prerenderedNextPage.msb))) {
+      prerenderedNextPage.release();
+      return;
+    }
+    prerenderedNextPage.bytes = planeBytes;
+  }
+
+  HalPowerManager::Lock powerLock;
+  const unsigned long startedAt = millis();
+  const auto layout = computeReaderViewportLayout(renderer, automaticPageTurnActive, /*showFootnoteHeader=*/false);
+  const int contentBottom = renderer.getScreenHeight() - layout.marginBottom;
+  const ReaderRuling ruling{SETTINGS.ruledLines, layout.marginLeft,
+                            renderer.getScreenWidth() - layout.marginLeft - layout.marginRight, contentBottom,
+                            SETTINGS.lineHeightPercent};
+  const GfxRenderer::TextDarknessScope darkness(renderer, SETTINGS.textDarkness);
+  const uint32_t failuresBefore = EpdFont::glyphLookupFailureCount();
+
+  struct StripGuard {
+    GfxRenderer& r;
+    ~StripGuard() {
+      r.endStripTarget();
+      r.setRenderMode(GfxRenderer::BW);
+    }
+  } stripGuard{renderer};
+
+  prerenderedNextPage.valid = false;
+  renderer.setRenderMode(GfxRenderer::BW);
+  renderer.beginStripTarget(prerenderedNextPage.bw.get(), 0, renderer.getDisplayHeight());
+  renderer.clearScreen(bgColor);
+  {
+    const GfxRenderer::ScaledGlyphAntialiasScope antialias(renderer, needsTextGrayscale);
+    next->renderText(renderer, fontId, layout.marginLeft, layout.marginTop, foregroundBlack);
+    ruling.drawPage(renderer, *next, fontId, layout.marginTop);
+  }
+  drawPublisherPageMarkers(renderer, *next, layout.marginTop, contentBottom, foregroundBlack);
+  renderer.endStripTarget();
+
+  if (needsTextGrayscale) {
+    if (mappedInput.hasPendingActivity() || readerInputWakePending()) return;
+    renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+    renderer.beginGrayPairTarget(prerenderedNextPage.lsb.get(), prerenderedNextPage.msb.get());
+    renderer.clearScreen(0x00);
+    next->renderText(renderer, fontId, layout.marginLeft, layout.marginTop, foregroundBlack);
+    drawPublisherPageMarkers(renderer, *next, layout.marginTop, contentBottom, foregroundBlack);
+    renderer.endStripTarget();
+    renderer.setRenderMode(GfxRenderer::BW);
+  }
+
+  if (EpdFont::glyphLookupFailureCount() != failuresBefore) return;
+
+  prerenderedNextPage.spineIndex = currentSpineIndex;
+  prerenderedNextPage.pageNumber = nextPage;
+  prerenderedNextPage.layoutSig = section->layoutSignature();
+  prerenderedNextPage.sectionGen = cachedNeighborSectionGen;
+  prerenderedNextPage.sectionPtr = section.get();
+  prerenderedNextPage.fontId = fontId;
+  prerenderedNextPage.marginTop = layout.marginTop;
+  prerenderedNextPage.marginRight = layout.marginRight;
+  prerenderedNextPage.marginBottom = layout.marginBottom;
+  prerenderedNextPage.marginLeft = layout.marginLeft;
+  prerenderedNextPage.orientation = renderer.getOrientation();
+  prerenderedNextPage.backgroundColor = bgColor;
+  prerenderedNextPage.textDarkness = SETTINGS.textDarkness;
+  prerenderedNextPage.ruledLines = SETTINGS.ruledLines;
+  prerenderedNextPage.lineHeightPercent = SETTINGS.lineHeightPercent;
+  prerenderedNextPage.foregroundBlack = foregroundBlack;
+  prerenderedNextPage.displayInverted = renderer.isDisplayInverted();
+  prerenderedNextPage.hasGrayPlanes = needsTextGrayscale;
+  prerenderedNextPage.twoToneTextAA = SETTINGS.twoToneTextAA;
+  prerenderedNextPage.valid = true;
+  LOG_DBG("ERS", "Idle next-page prerender: spine=%d page=%d gray=%d in %lums", currentSpineIndex, nextPage,
+          needsTextGrayscale ? 1 : 0, millis() - startedAt);
 }
 
 bool EpubReaderActivity::evictNeighborPagesForRender(const int spineIndex, const int currentPage,
@@ -3697,6 +3862,10 @@ uint32_t EpubReaderActivity::limitIdleWait(const uint32_t now, const uint32_t wa
         if (section->currentPage + 1 < section->pageCount) {
       limited = ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, limited);
     }
+    const int prerenderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
+    if (canPrerenderNextPage(section->currentPage + 1, prerenderFontId)) {
+      limited = ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, limited);
+    }
   }
 
   // Chapter count status-bar refresh & PSRAM incremental background chapter indexing.
@@ -3745,6 +3914,7 @@ void EpubReaderActivity::idlePrewarmNextPage() {
   const int ttfFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
   if (auto* manager = renderer.getFontCacheManager(); manager && manager->isScalableFont(ttfFontId)) {
     idlePrewarmTtf(ttfFontId, *manager);
+    idlePrerenderNextPage();
     return;
   }
 #endif
@@ -3781,6 +3951,8 @@ void EpubReaderActivity::idlePrewarmNextPage() {
                   millis() - startedAt);
         }
       }
+    } else {
+      idlePrerenderNextPage();
     }
     return;
   }
@@ -3837,6 +4009,7 @@ void EpubReaderActivity::idlePrewarmNextPage() {
 
   if (!page->hasImages()) {
     storeCachedNeighborPage(currentSpineIndex, nextPage, std::move(page), &refText);
+    idlePrerenderNextPage();
   }
 }
 
@@ -9074,11 +9247,33 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
   // Font prewarm: scan pass accumulates text, then prewarm, then real render.
   // SD fonts depend on the prepared bitmap cache; drawing after a failed
   // prewarm would turn every unavailable glyph into a replacement symbol.
+  const size_t currentPlaneBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
+  const bool canSkipBodyPrewarm =
+      updatePanel && !activeFootnotePreview && !page.hasImages() && !pendingManualPageTurns.hasPending() &&
+      !renderer.grayPlanesAreAbsolute() && !renderer.isSdCardFont(fontId) && prerenderedNextPage.valid && section &&
+      prerenderedNextPage.spineIndex == currentSpineIndex && prerenderedNextPage.pageNumber == section->currentPage &&
+      prerenderedNextPage.layoutSig == section->layoutSignature() &&
+      prerenderedNextPage.sectionGen == cachedNeighborSectionGen && prerenderedNextPage.sectionPtr == section.get() &&
+      prerenderedNextPage.fontId == fontId && prerenderedNextPage.marginTop == orientedMarginTop &&
+      prerenderedNextPage.marginRight == orientedMarginRight &&
+      prerenderedNextPage.marginBottom == orientedMarginBottom &&
+      prerenderedNextPage.marginLeft == orientedMarginLeft &&
+      prerenderedNextPage.orientation == renderer.getOrientation() &&
+      prerenderedNextPage.backgroundColor == ReaderUtils::readerBackgroundColor() &&
+      prerenderedNextPage.textDarkness == SETTINGS.textDarkness &&
+      prerenderedNextPage.ruledLines == SETTINGS.ruledLines &&
+      prerenderedNextPage.lineHeightPercent == SETTINGS.lineHeightPercent &&
+      prerenderedNextPage.foregroundBlack == ReaderUtils::readerForegroundBlack() &&
+      prerenderedNextPage.displayInverted == renderer.isDisplayInverted() &&
+      prerenderedNextPage.twoToneTextAA == SETTINGS.twoToneTextAA && prerenderedNextPage.bytes == currentPlaneBytes &&
+      prerenderedNextPage.bw && !spineHasClippings(currentSpineIndex);
   std::optional<FontCacheManager::PrewarmScope> pageRenderScope;
   if (auto* fcm = renderer.getFontCacheManager()) {
     const auto prewarmVisibleText = [&]() {
       pageRenderScope.emplace(*fcm, FontCacheManager::PreparationPolicy::Normal);
-      page.renderText(renderer, fontId, orientedMarginLeft, orientedMarginTop);  // scan pass
+      if (!canSkipBodyPrewarm) {
+        page.renderText(renderer, fontId, orientedMarginLeft, orientedMarginTop);  // scan pass
+      }
       // The status-bar title can route to the same SD fallback as the page. Scan
       // it into this batch before rendering so it does not evict page glyphs.
       renderStatusBar();
@@ -9271,7 +9466,28 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
     loan.end();
     renderer.clearScreen(ReaderUtils::readerBackgroundColor());
   }
-  composePageBuffer();
+  const bool prerenderHit = canSkipBodyPrewarm && !darkImageGrayscale && !deferQueuedTurnRendering &&
+                            prerenderedNextPage.hasGrayPlanes == needsTextGrayscale &&
+                            (!needsTextGrayscale || (prerenderedNextPage.lsb && prerenderedNextPage.msb));
+  if (prerenderHit && renderer.getFrameBuffer()) {
+    memcpy(renderer.getFrameBuffer(), prerenderedNextPage.bw.get(), prerenderedNextPage.bytes);
+  } else {
+    if (canSkipBodyPrewarm) {
+      // Rare race: input arrived or grayscale mode diverged after we skipped
+      // the body scan above. Scan body glyphs now before composing.
+      if (auto* fcm = renderer.getFontCacheManager()) {
+        pageRenderScope.reset();
+        pageRenderScope.emplace(*fcm, FontCacheManager::PreparationPolicy::Normal);
+        page.renderText(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+        renderStatusBar();
+        if (!pageRenderScope->endScanAndPrewarm()) {
+          pageRenderScope.reset();
+          return false;
+        }
+      }
+    }
+    composePageBuffer();
+  }
   renderStatusBar();
 #if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
   timing.bwDone = millis();
@@ -9426,6 +9642,38 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
   // Defer the ordinary entry scrub to the next turn, rather than treating
   // the fast entry as a strong cleanup and restarting the whole cadence.
   int deferredRefreshCountdown = trySinglePassEntry ? 2 : pagesUntilFullRefresh;
+  if (prerenderHit && needsTextGrayscale && !pageHasImages) {
+    const bool combined = renderer.combinesGrayscaleBase();
+    if (deferredRefreshCountdown > 1 && (combined || renderer.supportsDeferredGrayscaleBase())) {
+      if (combined) {
+        renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
+      } else {
+        renderer.displayGrayscaleBaseAsync(HalDisplay::FAST_REFRESH);
+        renderer.waitRefreshComplete();
+      }
+      deferredRefreshCountdown--;
+      renderer.copyGrayscalePlanes(prerenderedNextPage.lsb.get(), prerenderedNextPage.msb.get());
+      renderer.displayGrayBuffer();
+      renderer.cleanupGrayscaleWithFrameBuffer();
+      pagesUntilFullRefresh = deferredRefreshCountdown;
+      prerenderedNextPage.invalidate();
+      if (trySinglePassEntry) LOG_DBG("OPEN", "Requested single-pass UC8179 EPUB entry");
+      presentedPageUsesGrayscale = true;
+      return true;
+    }
+    if (combined) {
+      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, ReaderUtils::PageRefresh::GrayscaleBase);
+      renderer.copyGrayscalePlanes(prerenderedNextPage.lsb.get(), prerenderedNextPage.msb.get());
+      renderer.displayGrayBuffer();
+      renderer.cleanupGrayscaleWithFrameBuffer();
+      prerenderedNextPage.invalidate();
+      presentedPageUsesGrayscale = true;
+      return true;
+    }
+  }
+  if (prerenderHit) {
+    prerenderedNextPage.invalidate();
+  }
   if (needsAnyGrayscale && !pageHasImages &&
       ReaderUtils::displayDeferredGrayscale(
           renderer, deferredRefreshCountdown, deferredGrayscalePlanes,
