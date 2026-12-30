@@ -408,9 +408,12 @@ InputWake::LightSleepResult InputWake::lightSleep(const uint32_t timeoutMs) {
   esp_err_t sleepErr = ESP_FAIL;
   esp_sleep_wakeup_cause_t wakeCause = ESP_SLEEP_WAKEUP_UNDEFINED;
   if (setupOk && !inputDetected) {
-    // Hold board peripheral and SD power-enable latches across light sleep so
-    // the panel rail (GPIO1) and active-low SDMMC gate (GPIO6) cannot glitch.
-    const int8_t holdPins[3] = {board.power.latch0, board.power.latch1, board.sd.powerEnable};
+    // Hold board peripheral, SD power-enable, and display control pins across
+    // light sleep so the panel rail (GPIO1), active-low SDMMC gate (GPIO6),
+    // RST_N, and CS_N cannot glitch while the CPU sleeps.
+    const int8_t holdPins[5] = {
+        board.power.latch0, board.power.latch1, board.sd.powerEnable, board.display.rst, board.display.cs,
+    };
     uint64_t heldMask = 0;
     for (const int8_t pin : holdPins) {
       if (pin < 0 || pin >= 64) continue;
