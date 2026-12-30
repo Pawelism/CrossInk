@@ -356,7 +356,7 @@ void restartIntoBook() { silentRestartToReader(); }
 // The radio needs a steady clock while it is up or changing state.
 void holdFullSpeed(const bool hold) {
   holdsCpu.store(hold);
-  if (hold) powerManager.setPowerSaving(false);
+  powerManager.setRadioHold(hold);
 }
 
 void log(const bool error, const char* format, va_list args) {
@@ -742,6 +742,8 @@ void setupDisplayAndFonts(bool seamless = false) {
   }
 #endif
 
+  display.setBusyWaitHooks([] { powerManager.enterBusyWaitPowerSaving(); },
+                           [] { powerManager.exitBusyWaitPowerSaving(); });
   display.begin(seamless);
   {
     uint8_t levels[4];

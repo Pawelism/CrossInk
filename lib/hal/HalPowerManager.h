@@ -16,6 +16,8 @@ extern HalPowerManager powerManager;  // Singleton
 class HalPowerManager {
   int normalFreq = 0;  // MHz
   bool isLowPower = false;
+  bool busyWaitThrottled = false;
+  bool radioHold = false;
 
   mutable int _batteryCachedPercent = 0;         // Last read battery percentage (0-100)
   mutable unsigned long _batteryLastPollMs = 0;  // Timestamp of last battery read in milliseconds
@@ -38,6 +40,11 @@ class HalPowerManager {
 
   // Control CPU frequency for power saving
   void setPowerSaving(bool enabled);
+  // Hold full speed while BLE radio state changes or stays active, overriding busy-wait throttling.
+  void setRadioHold(bool hold);
+  // Temporarily drop CPU frequency during long e-ink BUSY waits (>20 ms) even while Lock is held.
+  void enterBusyWaitPowerSaving();
+  void exitBusyWaitPowerSaving();
 
   // Setup wake up GPIO and enter deep sleep
   // Should be called inside main loop() to handle the currentLockMode

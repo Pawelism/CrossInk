@@ -135,6 +135,8 @@ class HalDisplay {
 #endif
   // Power the panel down between frames, keeping its image; the next paint wakes it.
   void controllerIdle();
+  // Hooks invoked around long e-ink BUSY waits (>20 ms) while no SPI bytes are on the bus.
+  void setBusyWaitHooks(void (*beginHook)(), void (*endHook)()) { einkDisplay.setBusyWaitHooks(beginHook, endHook); }
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;
