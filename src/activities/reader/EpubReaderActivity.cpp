@@ -3471,6 +3471,7 @@ bool EpubReaderActivity::advanceNextChapterBuild() {
             nextSpine, nextChapterBuild->pageCount);
     nextChapterBuild.reset();
     nextChapterBuildMeta = {};
+    if (failedCrossChapterPrerenderSpine == nextSpine) failedCrossChapterPrerenderSpine = -1;
     finishCandidate(true);
   }
   invalidatePageBufferAfterBuild(loansBefore);
@@ -3555,11 +3556,13 @@ bool EpubReaderActivity::runBackgroundSectionBuildStep() {
   return built;
 }
 
-void EpubReaderActivity::clearNeighborPages() {
+void EpubReaderActivity::clearNeighborPages(const bool preserveCrossChapterPrerender) {
   for (auto& slot : cachedNeighborPages) {
     slot = {};
   }
-  prerenderedNextPage.invalidate();
+  if (!preserveCrossChapterPrerender || !prerenderedNextPage.crossChapter) {
+    prerenderedNextPage.invalidate();
+  }
 }
 
 void EpubReaderActivity::pruneNeighborPages(const int spineIndex, const int currentPage, const uint32_t layoutSig) {
@@ -3570,11 +3573,23 @@ void EpubReaderActivity::pruneNeighborPages(const int spineIndex, const int curr
       slot = {};
     }
   }
-  if (prerenderedNextPage.valid &&
-      (prerenderedNextPage.spineIndex != spineIndex || prerenderedNextPage.layoutSig != layoutSig ||
-       prerenderedNextPage.sectionPtr != section.get() || prerenderedNextPage.sectionGen != cachedNeighborSectionGen ||
-       std::abs(prerenderedNextPage.pageNumber - currentPage) > 1)) {
-    prerenderedNextPage.invalidate();
+  if (prerenderedNextPage.valid) {
+    if (prerenderedNextPage.crossChapter) {
+      const bool landingOnTarget = prerenderedNextPage.spineIndex == spineIndex &&
+                                   prerenderedNextPage.pageNumber == currentPage &&
+                                   prerenderedNextPage.layoutSig == layoutSig;
+      const bool waitingOnLastPage = section && prerenderedNextPage.spineIndex == spineIndex + 1 &&
+                                     prerenderedNextPage.pageNumber == 0 && section->pageCount > 0 &&
+                                     currentPage == section->pageCount - 1;
+      if (!landingOnTarget && !waitingOnLastPage) {
+        prerenderedNextPage.invalidate();
+      }
+    } else if (prerenderedNextPage.spineIndex != spineIndex || prerenderedNextPage.layoutSig != layoutSig ||
+               prerenderedNextPage.sectionPtr != section.get() ||
+               prerenderedNextPage.sectionGen != cachedNeighborSectionGen ||
+               std::abs(prerenderedNextPage.pageNumber - currentPage) > 1) {
+      prerenderedNextPage.invalidate();
+    }
   }
 }
 
@@ -3596,8 +3611,9 @@ bool EpubReaderActivity::canPrerenderNextPage(const int nextPage, const int font
   }
   const size_t planeBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
   if (planeBytes == 0) return false;
-  if (prerenderedNextPage.valid && prerenderedNextPage.spineIndex == currentSpineIndex &&
-      prerenderedNextPage.pageNumber == nextPage && prerenderedNextPage.layoutSig == section->layoutSignature() &&
+  if (prerenderedNextPage.valid && !prerenderedNextPage.crossChapter &&
+      prerenderedNextPage.spineIndex == currentSpineIndex && prerenderedNextPage.pageNumber == nextPage &&
+      prerenderedNextPage.layoutSig == section->layoutSignature() &&
       prerenderedNextPage.sectionGen == cachedNeighborSectionGen && prerenderedNextPage.sectionPtr == section.get() &&
       prerenderedNextPage.fontId == fontId && prerenderedNextPage.orientation == renderer.getOrientation() &&
       prerenderedNextPage.backgroundColor == ReaderUtils::readerBackgroundColor() &&
@@ -3630,21 +3646,89 @@ bool EpubReaderActivity::canPrerenderNextPage(const int nextPage, const int font
   return true;
 }
 
+bool EpubReaderActivity::canPrerenderNextChapterPage(const int fontId, const bool duringRefresh) const {
+  if (!psramHeapAvailable() || !epub || !section || section->isBuilding() || section->isPartial() || nextChapterBuild ||
+      activeFootnotePreview || automaticPageTurnActive || !renderer.hasFrameBuffer() ||
+      pageBufferStale.load(std::memory_order_relaxed) || quickActionsPopup.isActive() ||
+      deferredFootnoteBackDepth != 0 || pendingManualPageTurns.hasPending() ||
+      (!duringRefresh && lastRenderCompleteMs == 0) || section->pageCount == 0 ||
+      section->currentPage != section->pageCount - 1 || renderer.grayPlanesAreAbsolute() ||
+      renderer.isSdCardFont(fontId) || shouldQueueCompletionPromptOnChapterExit()) {
+    return false;
+  }
+  const int nextSpine = currentSpineIndex + 1;
+  if (nextSpine < 0 || nextSpine >= epub->getSpineItemsCount() || nextSpine == failedCrossChapterPrerenderSpine ||
+      spineHasClippings(nextSpine)) {
+    return false;
+  }
+  const size_t planeBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
+  if (planeBytes == 0) return false;
+  if (prerenderedNextPage.valid && prerenderedNextPage.crossChapter && prerenderedNextPage.spineIndex == nextSpine &&
+      prerenderedNextPage.pageNumber == 0 && prerenderedNextPage.fontId == fontId &&
+      prerenderedNextPage.orientation == renderer.getOrientation() &&
+      prerenderedNextPage.backgroundColor == ReaderUtils::readerBackgroundColor() &&
+      prerenderedNextPage.textDarkness == SETTINGS.textDarkness &&
+      prerenderedNextPage.ruledLines == SETTINGS.ruledLines &&
+      prerenderedNextPage.lineHeightPercent == SETTINGS.lineHeightPercent &&
+      prerenderedNextPage.foregroundBlack == ReaderUtils::readerForegroundBlack() &&
+      prerenderedNextPage.displayInverted == renderer.isDisplayInverted() &&
+      prerenderedNextPage.twoToneTextAA == SETTINGS.twoToneTextAA && prerenderedNextPage.bytes == planeBytes) {
+    return false;
+  }
+  if (prerenderedNextPage.bytes != planeBytes || !prerenderedNextPage.bw) {
+    constexpr size_t PSRAM_PRERENDER_RESERVE = 256 * 1024;
+    const auto psram = byteHeapSnapshot(MemoryPool::Psram);
+    if (psram.free < 3 * planeBytes + PSRAM_PRERENDER_RESERVE || psram.largest < planeBytes) return false;
+  }
+  return true;
+}
+
 void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direction, const bool duringRefresh) {
   if (!section || mappedInput.hasPendingActivity() || readerInputWakePending()) return;
   const int nextPage = section->currentPage + (direction < 0 ? -1 : 1);
-  if (!canPrerenderNextPage(nextPage, fontId, duringRefresh)) return;
+  const bool isCrossChapter = direction > 0 && section->pageCount > 0 && nextPage == section->pageCount;
+  const int targetFontId = isCrossChapter ? SETTINGS.getReaderFontId() : fontId;
+  int targetSpine = currentSpineIndex;
+  int targetPageNumber = nextPage;
+  uint32_t targetLayoutSig = section->layoutSignature();
+  std::unique_ptr<Page> ownedNextPage;
+  const Page* next = nullptr;
 
-  const Page* next = findCachedNeighborPage(currentSpineIndex, nextPage);
-  if (!next) {
-    if (!duringRefresh) return;
-    Section::ReferenceTextInfo refText{};
-    auto loaded = section->loadPage(nextPage, &refText);
-    if (!loaded || mappedInput.hasPendingActivity() || readerInputWakePending()) return;
-    storeCachedNeighborPage(currentSpineIndex, nextPage, std::move(loaded), &refText);
+  if (isCrossChapter) {
+    if (!canPrerenderNextChapterPage(targetFontId, duringRefresh)) return;
+    targetSpine = currentSpineIndex + 1;
+    targetPageNumber = 0;
+    const auto layout = computeReaderViewportLayout(renderer, automaticPageTurnActive, /*showFootnoteHeader=*/false);
+    const auto profile = buildProfileForRenderMode(normalizeRenderMode(SETTINGS.epubRenderMode));
+    auto nextSection =
+        makeUniqueNoThrow<Section>(epub, targetSpine, renderer, sectionCacheSuffixForRenderMode(profile.renderMode));
+    const auto spec = readerRenderSpecForProfile(targetFontId, layout.viewportWidth, layout.viewportHeight, profile);
+    if (!nextSection || !nextSection->loadSectionFile(spec) || nextSection->pageCount == 0) {
+      failedCrossChapterPrerenderSpine = targetSpine;
+      return;
+    }
+    if (mappedInput.hasPendingActivity() || readerInputWakePending()) return;
+    ownedNextPage = nextSection->loadPage(0);
+    if (!ownedNextPage || ownedNextPage->hasImages()) {
+      failedCrossChapterPrerenderSpine = targetSpine;
+      return;
+    }
+    if (mappedInput.hasPendingActivity() || readerInputWakePending()) return;
+    targetLayoutSig = nextSection->layoutSignature();
+    next = ownedNextPage.get();
+  } else {
+    if (!canPrerenderNextPage(nextPage, targetFontId, duringRefresh)) return;
     next = findCachedNeighborPage(currentSpineIndex, nextPage);
+    if (!next) {
+      if (!duringRefresh) return;
+      Section::ReferenceTextInfo refText{};
+      auto loaded = section->loadPage(nextPage, &refText);
+      if (!loaded || mappedInput.hasPendingActivity() || readerInputWakePending()) return;
+      storeCachedNeighborPage(currentSpineIndex, nextPage, std::move(loaded), &refText);
+      next = findCachedNeighborPage(currentSpineIndex, nextPage);
+    }
+    if (!next || next->hasImages()) return;
   }
-  if (!next || next->hasImages()) return;
 
   const size_t planeBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
   const bool foregroundBlack = ReaderUtils::readerForegroundBlack();
@@ -3656,9 +3740,9 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
   if (!duringRefresh) {
     readerRefresh.emplace(renderer, ReaderUtils::ReaderRefreshScope::text(SETTINGS.twoToneTextAA), true);
   }
-  const bool needsTextGrayscale = renderer.supportsTextGrayscale() && SETTINGS.textAntiAliasing && foregroundBlack &&
-                                  next->hasText() &&
-                                  !sdFontSystem.fontUsesMonochromeRaster(renderer, fontId, SETTINGS.sdFontFamilyName);
+  const bool needsTextGrayscale =
+      renderer.supportsTextGrayscale() && SETTINGS.textAntiAliasing && foregroundBlack && next->hasText() &&
+      !sdFontSystem.fontUsesMonochromeRaster(renderer, targetFontId, SETTINGS.sdFontFamilyName);
 
   if (prerenderedNextPage.bytes != planeBytes || !prerenderedNextPage.bw ||
       (needsTextGrayscale && (!prerenderedNextPage.lsb || !prerenderedNextPage.msb))) {
@@ -3689,13 +3773,13 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
   std::optional<GfxRenderer::TextDarknessScope> darkness;
   if (!duringRefresh) darkness.emplace(renderer, SETTINGS.textDarkness);
 
-  // During a waveform overlap, prewarm any uncached glyphs on the adjacent page
-  // before drawing so scalable TTF / compressed glyphs land in PSRAM bitplanes.
+  // During a waveform overlap or cross-chapter prerender, prewarm any uncached
+  // glyphs on the target page so scalable TTF / compressed glyphs land in PSRAM.
   std::optional<FontCacheManager::PrewarmScope> adjacentScope;
-  if (duringRefresh) {
+  if (duringRefresh || isCrossChapter) {
     if (auto* fcm = renderer.getFontCacheManager()) {
       adjacentScope.emplace(*fcm, FontCacheManager::PreparationPolicy::Normal);
-      next->renderText(renderer, fontId, layout.marginLeft, layout.marginTop);
+      next->renderText(renderer, targetFontId, layout.marginLeft, layout.marginTop);
       if (!adjacentScope->endScanAndPrewarm() || mappedInput.hasPendingActivity() || readerInputWakePending()) return;
     }
   }
@@ -3710,14 +3794,14 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
     }
   } stripGuard{renderer};
 
-  prerenderedNextPage.valid = false;
+  prerenderedNextPage.invalidate();
   renderer.setRenderMode(GfxRenderer::BW);
   renderer.beginStripTarget(prerenderedNextPage.bw.get(), 0, renderer.getDisplayHeight());
   renderer.clearScreen(bgColor);
   {
     const GfxRenderer::ScaledGlyphAntialiasScope antialias(renderer, needsTextGrayscale);
-    next->renderText(renderer, fontId, layout.marginLeft, layout.marginTop, foregroundBlack);
-    ruling.drawPage(renderer, *next, fontId, layout.marginTop);
+    next->renderText(renderer, targetFontId, layout.marginLeft, layout.marginTop, foregroundBlack);
+    ruling.drawPage(renderer, *next, targetFontId, layout.marginTop);
   }
   drawPublisherPageMarkers(renderer, *next, layout.marginTop, contentBottom, foregroundBlack);
   renderer.endStripTarget();
@@ -3727,7 +3811,7 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
     renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
     renderer.beginGrayPairTarget(prerenderedNextPage.lsb.get(), prerenderedNextPage.msb.get());
     renderer.clearScreen(0x00);
-    next->renderText(renderer, fontId, layout.marginLeft, layout.marginTop, foregroundBlack);
+    next->renderText(renderer, targetFontId, layout.marginLeft, layout.marginTop, foregroundBlack);
     drawPublisherPageMarkers(renderer, *next, layout.marginTop, contentBottom, foregroundBlack);
     renderer.endStripTarget();
     renderer.setRenderMode(GfxRenderer::BW);
@@ -3735,12 +3819,12 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
 
   if (EpdFont::glyphLookupFailureCount() != failuresBefore) return;
 
-  prerenderedNextPage.spineIndex = currentSpineIndex;
-  prerenderedNextPage.pageNumber = nextPage;
-  prerenderedNextPage.layoutSig = section->layoutSignature();
-  prerenderedNextPage.sectionGen = cachedNeighborSectionGen;
-  prerenderedNextPage.sectionPtr = section.get();
-  prerenderedNextPage.fontId = fontId;
+  prerenderedNextPage.spineIndex = targetSpine;
+  prerenderedNextPage.pageNumber = targetPageNumber;
+  prerenderedNextPage.layoutSig = targetLayoutSig;
+  prerenderedNextPage.sectionGen = isCrossChapter ? 0 : cachedNeighborSectionGen;
+  prerenderedNextPage.sectionPtr = isCrossChapter ? nullptr : section.get();
+  prerenderedNextPage.fontId = targetFontId;
   prerenderedNextPage.marginTop = layout.marginTop;
   prerenderedNextPage.marginRight = layout.marginRight;
   prerenderedNextPage.marginBottom = layout.marginBottom;
@@ -3754,9 +3838,11 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
   prerenderedNextPage.displayInverted = renderer.isDisplayInverted();
   prerenderedNextPage.hasGrayPlanes = needsTextGrayscale;
   prerenderedNextPage.twoToneTextAA = SETTINGS.twoToneTextAA;
+  prerenderedNextPage.crossChapter = isCrossChapter;
   prerenderedNextPage.valid = true;
-  LOG_DBG("ERS", "%s next-page prerender: spine=%d page=%d gray=%d in %lums", duringRefresh ? "Overlap" : "Idle",
-          currentSpineIndex, nextPage, needsTextGrayscale ? 1 : 0, millis() - startedAt);
+  LOG_DBG("ERS", "%s %s prerender: spine=%d page=%d gray=%d in %lums", duringRefresh ? "Overlap" : "Idle",
+          isCrossChapter ? "next-chapter" : "next-page", targetSpine, targetPageNumber, needsTextGrayscale ? 1 : 0,
+          millis() - startedAt);
 }
 
 void EpubReaderActivity::idlePrerenderNextPage() {
@@ -3914,7 +4000,8 @@ uint32_t EpubReaderActivity::limitIdleWait(const uint32_t now, const uint32_t wa
       limited = ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, limited);
     }
     const int prerenderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
-    if (canPrerenderNextPage(section->currentPage + 1, prerenderFontId)) {
+    if (canPrerenderNextPage(section->currentPage + 1, prerenderFontId) ||
+        canPrerenderNextChapterPage(SETTINGS.getReaderFontId())) {
       limited = ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, limited);
     }
   }
@@ -3979,7 +4066,10 @@ void EpubReaderActivity::idlePrewarmNextPage() {
 
   const int renderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
   const int nextPage = section->currentPage + 1;
-  if (nextPage >= section->pageCount) return;
+  if (nextPage >= section->pageCount) {
+    idlePrerenderNextPage();
+    return;
+  }
   const ReaderIdleSchedule::Candidate candidate{currentSpineIndex, section->currentPage, renderFontId,
                                                 section->layoutSignature(), cachedNeighborSectionGen};
   const uint32_t now = millis();
@@ -7892,9 +7982,17 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     nextChapterBuildAttempted = false;
     nextChapterSiblingSpine = -1;
     chapterSiblingCountChanged = false;
+    failedCrossChapterPrerenderSpine = -1;
+    const bool buildingFootnotePreview = !pendingFootnotePreviewAnchor.empty();
+    const bool forceCacheRepair = sectionCacheRepair.shouldBypassCache(currentSpineIndex);
+    const bool keepCrossChapterPrerender =
+        psramHeapAvailable() && !buildingFootnotePreview && !forceCacheRepair && !pendingReferenceUnitOffset &&
+        !pendingPageJump && pendingAnchor.empty() && !pendingPercentJump && pendingClippingIndex == UINT16_MAX &&
+        pendingParagraphIndex == UINT16_MAX && prerenderedNextPage.valid && prerenderedNextPage.crossChapter &&
+        prerenderedNextPage.spineIndex == currentSpineIndex && prerenderedNextPage.pageNumber == nextPageNumber;
     // Section loading/indexing can need a large contiguous block. Return the
     // render-only strip and cached neighbor pages before starting that work.
-    clearNeighborPages();
+    clearNeighborPages(keepCrossChapterPrerender);
     ++cachedNeighborSectionGen;
     releaseGrayscaleStripScratch();
     const auto filepath = epub->getSpineItem(currentSpineIndex).href;
@@ -7904,8 +8002,6 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     const EpubRenderMode selectedRenderMode = normalizeRenderMode(SETTINGS.epubRenderMode);
     const bool fullSectionIndexing = SETTINGS.indexingMethod == CrossPointSettings::INDEXING_FULL_SECTION;
     EpubRenderMode usedRenderMode = selectedRenderMode;
-    const bool buildingFootnotePreview = !pendingFootnotePreviewAnchor.empty();
-    const bool forceCacheRepair = sectionCacheRepair.shouldBypassCache(currentSpineIndex);
     bool loadedSection = false;
     bool layoutMismatch = false;
     bool safeModeBuildSucceeded = false;
@@ -8048,6 +8144,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
                                (partialCacheLoaded || cachedChapterTotalPageCount == section->pageCount);
 
     if (!adoptedNextChapter && (!loadedSection || partialCacheLoaded)) {
+      if (!loadedSection || fullSectionIndexing) {
+        prerenderedNextPage.invalidate();
+      }
       if (!loadedSection) {
         // Font selection previews can leave glyph and advance-table caches resident.
         // Drop them before allocating a replacement layout after a render-spec mismatch.
@@ -9313,6 +9412,7 @@ void EpubReaderActivity::cacheCurrentSectionPosition() {
 
 void EpubReaderActivity::prepareCurrentSectionForRelayout(const bool preserveStatusBarAnchor) {
   suspendNextChapterBuild();
+  failedCrossChapterPrerenderSpine = -1;
   hasStableTextPosition = false;
   pendingStableReadSeconds = 0;
   bookPageEstimate = {};
@@ -9366,14 +9466,18 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
   // SD fonts depend on the prepared bitmap cache; drawing after a failed
   // prewarm would turn every unavailable glyph into a replacement symbol.
   const size_t currentPlaneBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
+  const bool prerenderSectionMatch =
+      section && (prerenderedNextPage.crossChapter
+                      ? (!section->isBuilding() && prerenderedNextPage.layoutSig == section->layoutSignature())
+                      : (prerenderedNextPage.layoutSig == section->layoutSignature() &&
+                         prerenderedNextPage.sectionGen == cachedNeighborSectionGen &&
+                         prerenderedNextPage.sectionPtr == section.get()));
   const bool canSkipBodyPrewarm =
       updatePanel && !activeFootnotePreview && !page.hasImages() && !pendingManualPageTurns.hasPending() &&
-      !renderer.grayPlanesAreAbsolute() && !renderer.isSdCardFont(fontId) && prerenderedNextPage.valid && section &&
-      prerenderedNextPage.spineIndex == currentSpineIndex && prerenderedNextPage.pageNumber == section->currentPage &&
-      prerenderedNextPage.layoutSig == section->layoutSignature() &&
-      prerenderedNextPage.sectionGen == cachedNeighborSectionGen && prerenderedNextPage.sectionPtr == section.get() &&
-      prerenderedNextPage.fontId == fontId && prerenderedNextPage.marginTop == orientedMarginTop &&
-      prerenderedNextPage.marginRight == orientedMarginRight &&
+      !renderer.grayPlanesAreAbsolute() && !renderer.isSdCardFont(fontId) && prerenderedNextPage.valid &&
+      prerenderSectionMatch && prerenderedNextPage.spineIndex == currentSpineIndex &&
+      prerenderedNextPage.pageNumber == section->currentPage && prerenderedNextPage.fontId == fontId &&
+      prerenderedNextPage.marginTop == orientedMarginTop && prerenderedNextPage.marginRight == orientedMarginRight &&
       prerenderedNextPage.marginBottom == orientedMarginBottom &&
       prerenderedNextPage.marginLeft == orientedMarginLeft &&
       prerenderedNextPage.orientation == renderer.getOrientation() &&

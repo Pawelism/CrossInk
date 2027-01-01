@@ -252,7 +252,7 @@ class EpubReaderActivity final : public Activity {
   std::array<CachedNeighborPage, MAX_CACHED_NEIGHBOR_PAGES> cachedNeighborPages{};
   uint32_t cachedNeighborPageSeq = 0;
   uint32_t cachedNeighborSectionGen = 1;
-  void clearNeighborPages();
+  void clearNeighborPages(bool preserveCrossChapterPrerender = false);
   void pruneNeighborPages(int spineIndex, int currentPage, uint32_t layoutSig);
   bool evictNeighborPagesForRender(int spineIndex, int currentPage, uint32_t layoutSig, bool clearAll);
   const Page* findCachedNeighborPage(int spineIndex, int pageNumber) const;
@@ -287,10 +287,15 @@ class EpubReaderActivity final : public Activity {
     bool displayInverted = false;
     bool hasGrayPlanes = false;
     bool twoToneTextAA = false;
+    bool crossChapter = false;
 
-    void invalidate() { valid = false; }
+    void invalidate() {
+      valid = false;
+      crossChapter = false;
+    }
     void release() {
       valid = false;
+      crossChapter = false;
       bw.reset();
       lsb.reset();
       msb.reset();
@@ -299,8 +304,10 @@ class EpubReaderActivity final : public Activity {
   };
   PrerenderedPageCache prerenderedNextPage{};
   int8_t lastPrerenderDirection = 1;
+  int failedCrossChapterPrerenderSpine = -1;
   bool spineHasClippings(int spineIndex) const;
   bool canPrerenderNextPage(int nextPage, int fontId, bool duringRefresh = false) const;
+  bool canPrerenderNextChapterPage(int fontId, bool duringRefresh = false) const;
   void prerenderAdjacentPage(int fontId, int direction, bool duringRefresh);
   void idlePrerenderNextPage();
   bool paceSampleWarmupPending = true;
