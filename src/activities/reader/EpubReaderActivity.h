@@ -306,6 +306,7 @@ class EpubReaderActivity final : public Activity {
   int8_t lastPrerenderDirection = 1;
   int failedCrossChapterPrerenderSpine = -1;
   bool spineHasClippings(int spineIndex) const;
+  bool pageHasClippings(const Page& page, int spineIndex, int pageNumber, uint16_t pageCount, uint32_t layoutSig) const;
   bool canPrerenderNextPage(int nextPage, int fontId, bool duringRefresh = false) const;
   bool canPrerenderNextChapterPage(int fontId, bool duringRefresh = false) const;
   void prerenderAdjacentPage(int fontId, int direction, bool duringRefresh);

@@ -3665,12 +3665,32 @@ bool EpubReaderActivity::spineHasClippings(const int spineIndex) const {
   return false;
 }
 
+bool EpubReaderActivity::pageHasClippings(const Page& page, const int spineIndex, const int pageNumber,
+                                          const uint16_t pageCount, const uint32_t layoutSig) const {
+  if (!spineHasClippings(spineIndex) || pageCount == 0 || pageNumber < 0 || pageNumber >= pageCount) {
+    return false;
+  }
+  const auto targetPage = static_cast<uint16_t>(pageNumber);
+  const uint32_t clippingLayoutSig = clippingWordLayoutSignature(layoutSig);
+  for (const auto& clipping : CLIPPINGS.getClippings()) {
+    if (clipping.spineIndex != static_cast<uint16_t>(spineIndex)) continue;
+    ClippingPageMatch match;
+    if (clippingHasSourceRange(clipping)) {
+      if (findClippingSourceRangeOnPage(page, clipping, match)) return true;
+    } else if (clippingStoredRangeMatchesLayout(clipping, pageCount, clippingLayoutSig)) {
+      if (findClippingStoredRangeOnPage(page, clipping, targetPage, pageCount, match)) return true;
+    }
+  }
+  return false;
+}
+
 bool EpubReaderActivity::canPrerenderNextPage(const int nextPage, const int fontId, const bool duringRefresh) const {
-  if (!psramHeapAvailable() || !section || section->isBuilding() || nextChapterBuild || activeFootnotePreview ||
-      automaticPageTurnActive || !renderer.hasFrameBuffer() || pageBufferStale.load(std::memory_order_relaxed) ||
-      quickActionsPopup.isActive() || deferredFootnoteBackDepth != 0 || pendingManualPageTurns.hasPending() ||
+  if (!psramHeapAvailable() || !section || activeFootnotePreview || automaticPageTurnActive ||
+      !renderer.hasFrameBuffer() || pageBufferStale.load(std::memory_order_relaxed) || quickActionsPopup.isActive() ||
+      deferredFootnoteBackDepth != 0 || pendingManualPageTurns.hasPending() ||
       (!duringRefresh && lastRenderCompleteMs == 0) || nextPage < 0 || nextPage >= section->pageCount ||
-      renderer.grayPlanesAreAbsolute() || renderer.isSdCardFont(fontId) || spineHasClippings(currentSpineIndex)) {
+      renderer.grayPlanesAreAbsolute() || renderer.isSdCardFont(fontId) ||
+      (section->isBuilding() && spineHasClippings(currentSpineIndex))) {
     return false;
   }
   const size_t planeBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
@@ -3691,7 +3711,10 @@ bool EpubReaderActivity::canPrerenderNextPage(const int nextPage, const int font
   }
   if (!duringRefresh) {
     const Page* next = findCachedNeighborPage(currentSpineIndex, nextPage);
-    if (!next || next->hasImages()) return false;
+    if (!next || next->hasImages() ||
+        pageHasClippings(*next, currentSpineIndex, nextPage, section->pageCount, section->layoutSignature())) {
+      return false;
+    }
 #if CROSSINK_SCALABLE_FONTS
     if (auto* manager = renderer.getFontCacheManager(); manager && manager->isScalableFont(fontId)) {
       if (!idleTtfReady.load(std::memory_order_relaxed) || section.get() != idleTtfSection ||
@@ -3721,8 +3744,7 @@ bool EpubReaderActivity::canPrerenderNextChapterPage(const int fontId, const boo
     return false;
   }
   const int nextSpine = currentSpineIndex + 1;
-  if (nextSpine < 0 || nextSpine >= epub->getSpineItemsCount() || nextSpine == failedCrossChapterPrerenderSpine ||
-      spineHasClippings(nextSpine)) {
+  if (nextSpine < 0 || nextSpine >= epub->getSpineItemsCount() || nextSpine == failedCrossChapterPrerenderSpine) {
     return false;
   }
   const size_t planeBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
@@ -3754,6 +3776,7 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
   const int targetFontId = isCrossChapter ? SETTINGS.getReaderFontId() : fontId;
   int targetSpine = currentSpineIndex;
   int targetPageNumber = nextPage;
+  uint16_t targetPageCount = section->pageCount;
   uint32_t targetLayoutSig = section->layoutSignature();
   std::unique_ptr<Page> ownedNextPage;
   const Page* next = nullptr;
@@ -3778,7 +3801,12 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
       return;
     }
     if (mappedInput.hasPendingActivity() || readerInputWakePending()) return;
+    targetPageCount = nextSection->pageCount;
     targetLayoutSig = nextSection->layoutSignature();
+    if (pageHasClippings(*ownedNextPage, targetSpine, 0, targetPageCount, targetLayoutSig)) {
+      failedCrossChapterPrerenderSpine = targetSpine;
+      return;
+    }
     next = ownedNextPage.get();
   } else {
     if (!canPrerenderNextPage(nextPage, targetFontId, duringRefresh)) return;
@@ -3791,7 +3819,10 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int direc
       storeCachedNeighborPage(currentSpineIndex, nextPage, std::move(loaded), &refText);
       next = findCachedNeighborPage(currentSpineIndex, nextPage);
     }
-    if (!next || next->hasImages()) return;
+    if (!next || next->hasImages() ||
+        pageHasClippings(*next, targetSpine, targetPageNumber, targetPageCount, targetLayoutSig)) {
+      return;
+    }
   }
 
   const size_t planeBytes = static_cast<size_t>(renderer.getDisplayWidthBytes()) * renderer.getDisplayHeight();
@@ -4044,24 +4075,26 @@ uint32_t EpubReaderActivity::limitIdleWait(const uint32_t now, const uint32_t wa
 
   // Next-page prefetch (non-scalable fonts after PREFETCH_DELAY_MS) or
   // scalable TTF/OTF multi-slice lookahead prewarm (8 ms slices).
-  if (!automaticPageTurnActive && !section->isBuilding() && !nextChapterBuild && !activeFootnotePreview) {
+  if (!automaticPageTurnActive && !activeFootnotePreview) {
+    if (!section->isBuilding() && !nextChapterBuild) {
 #if CROSSINK_SCALABLE_FONTS
-    const int renderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
-    auto* manager = renderer.getFontCacheManager();
-    if (manager && manager->isScalableFont(renderFontId)) {
-      if (idleTtfReady.load(std::memory_order_relaxed) && section.get() == idleTtfSection &&
-          idleTtfLookahead.matches(currentSpineIndex, section->currentPage) && renderFontId == idleTtfFont &&
-          renderer.hasFrameBuffer() && !pageBufferStale.load(std::memory_order_relaxed) &&
-          !quickActionsPopup.isActive() && deferredFootnoteBackDepth == 0 && !pendingManualPageTurns.hasPending() &&
-          idleTtfLookahead.targetPage(section->pageCount) >= 0 &&
-          MemoryBudget::hasHeap(MemoryBudget::snapshot(), IDLE_SD_FONT_PREWARM_MIN_FREE,
-                                IDLE_SD_FONT_PREWARM_MIN_MAX_ALLOC)) {
-        limited = std::min(limited, static_cast<uint32_t>(inputPollDelayMs()));
-      }
-    } else
+      const int renderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
+      auto* manager = renderer.getFontCacheManager();
+      if (manager && manager->isScalableFont(renderFontId)) {
+        if (idleTtfReady.load(std::memory_order_relaxed) && section.get() == idleTtfSection &&
+            idleTtfLookahead.matches(currentSpineIndex, section->currentPage) && renderFontId == idleTtfFont &&
+            renderer.hasFrameBuffer() && !pageBufferStale.load(std::memory_order_relaxed) &&
+            !quickActionsPopup.isActive() && deferredFootnoteBackDepth == 0 && !pendingManualPageTurns.hasPending() &&
+            idleTtfLookahead.targetPage(section->pageCount) >= 0 &&
+            MemoryBudget::hasHeap(MemoryBudget::snapshot(), IDLE_SD_FONT_PREWARM_MIN_FREE,
+                                  IDLE_SD_FONT_PREWARM_MIN_MAX_ALLOC)) {
+          limited = std::min(limited, static_cast<uint32_t>(inputPollDelayMs()));
+        }
+      } else
 #endif
-        if (section->currentPage + 1 < section->pageCount) {
-      limited = ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, limited);
+          if (section->currentPage + 1 < section->pageCount) {
+        limited = ReaderIdleSchedule::limitForPrefetch(now, lastRenderCompleteMs, limited);
+      }
     }
     const int prerenderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
     if (canPrerenderNextPage(section->currentPage + 1, prerenderFontId) ||
@@ -4111,7 +4144,11 @@ uint32_t EpubReaderActivity::limitIdleWait(const uint32_t now, const uint32_t wa
 
 void EpubReaderActivity::idlePrewarmNextPage() {
   RenderLock lock(*this, RenderLock::Mode::Try);
-  if (!lock.ownsLock() || nextChapterBuild) return;
+  if (!lock.ownsLock()) return;
+  if (nextChapterBuild) {
+    idlePrerenderNextPage();
+    return;
+  }
 
 #if CROSSINK_SCALABLE_FONTS
   const int ttfFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
@@ -4122,10 +4159,14 @@ void EpubReaderActivity::idlePrewarmNextPage() {
   }
 #endif
 
-  if (!section || section->isBuilding() || activeFootnotePreview || automaticPageTurnActive ||
-      !renderer.hasFrameBuffer() || pageBufferStale.load(std::memory_order_relaxed) ||
-      pendingManualPageTurns.hasPending() || mappedInput.hasPendingActivity() || readerInputWakePending() ||
-      lastRenderCompleteMs == 0 || (millis() - lastRenderCompleteMs) < ReaderIdleSchedule::PREFETCH_DELAY_MS) {
+  if (!section || activeFootnotePreview || automaticPageTurnActive || !renderer.hasFrameBuffer() ||
+      pageBufferStale.load(std::memory_order_relaxed) || pendingManualPageTurns.hasPending() ||
+      mappedInput.hasPendingActivity() || readerInputWakePending() || lastRenderCompleteMs == 0 ||
+      (millis() - lastRenderCompleteMs) < ReaderIdleSchedule::PREFETCH_DELAY_MS) {
+    return;
+  }
+  if (section->isBuilding()) {
+    idlePrerenderNextPage();
     return;
   }
 
@@ -9554,7 +9595,8 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
       prerenderedNextPage.foregroundBlack == ReaderUtils::readerForegroundBlack() &&
       prerenderedNextPage.displayInverted == renderer.isDisplayInverted() &&
       prerenderedNextPage.twoToneTextAA == SETTINGS.twoToneTextAA && prerenderedNextPage.bytes == currentPlaneBytes &&
-      prerenderedNextPage.bw && !spineHasClippings(currentSpineIndex);
+      prerenderedNextPage.bw &&
+      !pageHasClippings(page, currentSpineIndex, section->currentPage, section->pageCount, section->layoutSignature());
   std::optional<FontCacheManager::PrewarmScope> pageRenderScope;
   if (auto* fcm = renderer.getFontCacheManager()) {
     const auto prewarmVisibleText = [&]() {
@@ -9951,7 +9993,7 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
   };
   const bool canOverlapPrerender = psramHeapAvailable() && !activeFootnotePreview && !pageHasImages &&
                                    needsTextGrayscale && !renderer.grayPlanesAreAbsolute() &&
-                                   !renderer.isSdCardFont(fontId) && !spineHasClippings(currentSpineIndex);
+                                   !renderer.isSdCardFont(fontId);
   if (prerenderHit && needsTextGrayscale && !pageHasImages) {
     const bool combined = renderer.combinesGrayscaleBase();
     if (deferredRefreshCountdown > 1 && (combined || renderer.supportsDeferredGrayscaleBase())) {
