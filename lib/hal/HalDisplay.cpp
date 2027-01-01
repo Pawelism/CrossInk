@@ -392,11 +392,13 @@ void HalDisplay::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* rows, ui
 }
 
 bool HalDisplay::shouldSkipImageBlanking() const {
-  // CrossInk's extra white-image pass is redundant on UC8179. Its driver
-  // always supports async display; the existing query also excludes inverted
-  // output, a pending inversion transition, and an uninitialized driver.
-  return BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8179 &&
-         einkDisplay.supportsAsyncRefresh();
+  // CrossInk's extra white-image pass is redundant on UC8179 and UC8279 X4.
+  // Their drivers transition directly from the displayed page, and the async
+  // query also excludes inverted output, a pending inversion transition, and
+  // an uninitialized driver.
+  return (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8179 ||
+          BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279) &&
+         !gpio.deviceIsX3() && einkDisplay.supportsAsyncRefresh();
 }
 
 bool HalDisplay::supportsStripGrayscale() const { return einkDisplay.supportsStripGrayscale(); }

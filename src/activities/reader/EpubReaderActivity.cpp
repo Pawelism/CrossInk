@@ -9674,6 +9674,11 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
                                       /*renderCachedImages=*/true, SETTINGS.imageGrayscale);
     finalizeBufferComposition();
     renderStatusBar();
+    // Keep reader-mode refresh active for the in-reader placeholder preview so
+    // UC8179/UC8279 don't mistake !readerRefresh after a text-AA page for a
+    // reader-to-UI exit and promote FAST_REFRESH into a full HALF_REFRESH flash.
+    const auto textRefresh = ReaderUtils::ReaderRefreshScope::text(SETTINGS.twoToneTextAA);
+    renderer.setReaderRefresh(textRefresh);
 #if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
     darkImageFrame.setPhysical(true);
 #endif
@@ -9681,6 +9686,7 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
 #if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
     darkImageFrame.setPhysical(false);
 #endif
+    renderer.setReaderRefresh(refreshContent);
     renderer.clearScreen(ReaderUtils::readerBackgroundColor());
   }
   if (pageHasImages && !deferImageLoading) {
@@ -9974,7 +9980,11 @@ bool EpubReaderActivity::renderContents(const Page& page, const int fontId, cons
       if (needsAnyGrayscale) {
         renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
       } else {
+        // Keep reader-mode refresh active for monochrome image turns so
+        // UC8179/UC8279 don't promote FAST_REFRESH to a reader-exit HALF flash.
+        renderer.setReaderRefresh(ReaderUtils::ReaderRefreshScope::text(SETTINGS.twoToneTextAA));
         renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+        renderer.setReaderRefresh(refreshContent);
       }
     } else {
       if (pendingFontDamagedToast) drawRenderModeToastBuffer(tr(STR_FONT_DAMAGED));
