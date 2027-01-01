@@ -356,7 +356,10 @@ InputWake::LightSleepResult InputWake::lightSleep(const uint32_t timeoutMs) {
     return LightSleepResult::NotEntered;
   }
   if (hasQueuedFrames() || hasPendingButtons() || hasPendingEdge()) {
-    return LightSleepResult::WokeByInput;
+    // Let the caller fall through to InputWake::wait(), which drains any
+    // latched wakeSignal edge in 0 ms so readerInputWakePending() cannot
+    // remain stuck true across light-sleep wake loops.
+    return LightSleepResult::NotEntered;
   }
 
   const auto& board = BoardConfig::ACTIVE;
