@@ -105,6 +105,10 @@ class HalDisplay {
   bool needsControllerIdle() const;
   // True while panel analog/HV rails or an async refresh are still active.
   bool isControllerActive() const;
+  // Remaining ms until controllerIdle() becomes due (0 when inactive, busy, or already due).
+  uint32_t controllerIdleRemainingMs() const;
+  // Caller holds RenderLock; starts non-blocking panel analog power-on (PON) when idle.
+  void preparePowerOn();
   // Caller holds RenderLock; parks the controller without changing device sleep or frontlight.
   void controllerIdle();
   // Optional hooks invoked around long e-ink BUSY waits (>20 ms) when no SPI bytes are on the bus.

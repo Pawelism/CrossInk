@@ -4908,6 +4908,33 @@ void EpubReaderActivity::loop() {
     return;
   }
 
+#ifndef SIMULATOR
+  // Overlap panel analog power-on (PON) with physical button press-to-release
+  // duration and render task wakeup when the HV booster was parked by idle POF.
+  if (!display.isControllerActive() && !quickActionsPopup.isActive() && !activeFootnotePreview &&
+      !endOfBookMenuActive.load(std::memory_order_relaxed)) {
+    const auto isTurnAction = [](const uint8_t action) {
+      return action == CrossPointSettings::PAGE_TURN || action == CrossPointSettings::PREVIOUS_PAGE;
+    };
+    const bool upTurnPress =
+        mappedInput.wasPressed(MappedInputManager::Button::Up) && isTurnAction(SETTINGS.sideButtonUpShort);
+    const bool downTurnPress =
+        mappedInput.wasPressed(MappedInputManager::Button::Down) && isTurnAction(SETTINGS.sideButtonDownShort);
+    const bool leftTurnPress = mappedInput.wasPressed(MappedInputManager::Button::Left);
+    const bool rightTurnPress = mappedInput.wasPressed(MappedInputManager::Button::Right);
+    const bool powerTurnPress = mappedInput.wasPressed(MappedInputManager::Button::Power) &&
+                                (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN ||
+                                 SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PREVIOUS_PAGE);
+    if (upTurnPress || downTurnPress || leftTurnPress || rightTurnPress || powerTurnPress) {
+      RenderLock lock(*this, RenderLock::Mode::Try);
+      if (lock.ownsLock() && !display.isControllerActive()) {
+        HalPowerManager::Lock powerLock;
+        display.preparePowerOn();
+      }
+    }
+  }
+#endif
+
   const auto side = readerButtonShortcuts.update(mappedInput, mappedInput.buttonSampleTime());
   if (ReaderButtonShortcuts::shouldConsume(side, mappedInput)) {
     if (side.triggered) {
@@ -8862,6 +8889,14 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   }
 
   {
+#ifndef SIMULATOR
+    // Overlap panel analog power-on (PON) with page load, font prewarm, and
+    // buffer composition for all turn sources (including prerender misses).
+    if (!display.isControllerActive()) {
+      HalPowerManager::Lock powerLock;
+      display.preparePowerOn();
+    }
+#endif
     readingSpeedPageWords = {};
     // Unified page read: try the RAM neighbor cache first (0 SD I/O on cached
     // prev/next flips), otherwise read page, visible-text offset, and
@@ -8875,7 +8910,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     const unsigned long loadStartMs = millis();
     Section::ReferenceTextInfo refText{};
     std::unique_ptr<Page> p;
-    if (!activeFootnotePreview && !section->isBuilding()) {
+    if (!activeFootnotePreview && (psramHeapAvailable() || !section->isBuilding())) {
       p = takeCachedNeighborPage(currentSpineIndex, section->currentPage, &refText);
       if (p) slowWatch.hit = true;
     }
@@ -8950,7 +8985,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
 
     // Prune out-of-window neighbor pages and enforce C3 heap headroom before
     // copying metadata or rendering so EpubGrayscale keeps room for its 52 KiB plane.
-    const bool clearForRender = activeFootnotePreview || section->isBuilding() || p->hasImages();
+    // On PSRAM boards, preserve cached neighbor and prerendered pages while the
+    // current chapter finishes background indexing.
+    const bool clearForRender = activeFootnotePreview || (!psramHeapAvailable() && section->isBuilding()) || p->hasImages();
     const bool canCachePage = evictNeighborPagesForRender(currentSpineIndex, section->currentPage,
                                                           section->layoutSignature(), clearForRender);
 

@@ -50,6 +50,21 @@ bool isControllerActiveIfSupported(const Display& display) {
 }
 
 template <typename Display>
+uint32_t controllerIdleRemainingMsIfSupported(const Display& display) {
+  if constexpr (requires { display.controllerIdleRemainingMs(); }) {
+    return display.controllerIdleRemainingMs();
+  }
+  return 0;
+}
+
+template <typename Display>
+void preparePowerOnIfSupported(Display& display) {
+  if constexpr (requires { display.preparePowerOn(); }) {
+    display.preparePowerOn();
+  }
+}
+
+template <typename Display>
 void setRefreshIdleHookIfSupported(Display& display, void (*hook)(void* ctx), void* ctx) {
   if constexpr (requires { display.setRefreshIdleHook(hook, ctx); }) {
     display.setRefreshIdleHook(hook, ctx);
@@ -447,6 +462,22 @@ bool HalDisplay::isControllerActive() const {
   return false;
 #else
   return isControllerActiveIfSupported(einkDisplay);
+#endif
+}
+
+uint32_t HalDisplay::controllerIdleRemainingMs() const {
+#ifdef SIMULATOR
+  return 0;
+#else
+  return controllerIdleRemainingMsIfSupported(einkDisplay);
+#endif
+}
+
+void HalDisplay::preparePowerOn() {
+#ifndef SIMULATOR
+  if (isControllerActive()) return;
+  HalSpiBus::Lock spiLock;
+  preparePowerOnIfSupported(einkDisplay);
 #endif
 }
 

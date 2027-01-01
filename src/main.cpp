@@ -2369,9 +2369,16 @@ static bool tryX4ClassicLightSleep(const uint32_t maxSleepMs, const bool usbConn
   if (Serial) return false;
 #endif
   if (gpio.isUsbConnected() || !powerManager.canEnterLightSleep()) return false;
-  if (display.needsControllerIdle() || display.isControllerActive()) return false;
+  if (display.needsControllerIdle()) return false;
 
   uint32_t sleepMs = std::min<uint32_t>(maxSleepMs, MAX_LIGHT_SLEEP_CHUNK_MS);
+  if (display.isControllerActive()) {
+    const uint32_t idleRemMs = display.controllerIdleRemainingMs();
+    if (idleRemMs == 0) return false;
+    // Sleep through the post-turn idle window and wake right after the 2 s
+    // threshold so idleDisplayWhileAwake() sends CMD_POWER_OFF immediately.
+    sleepMs = std::min<uint32_t>(sleepMs, idleRemMs + 5u);
+  }
   if (sleepTimeoutMs > 0) {
     const unsigned long elapsed = millis() - lastActivityMs;
     if (elapsed >= sleepTimeoutMs) return false;
@@ -2698,16 +2705,25 @@ void loop() {
     // the locked activity or let a long wait extend the Quick Lock timeout.
     const bool idle = canIdle() && !x4ProHomeKeyTapPending;
     powerManager.setPowerSaving(idle);
+    uint32_t qlWaitMs = buttonShortcutController.quickLockWaitMs(millis(), sleepTimeoutMs, idle ? idleWaitMs : 10);
 #if !defined(SIMULATOR) && FREEINK_DEVICE_X4CLASSIC
     if (idle && BoardConfig::isX4Classic() && !gpio.isUsbConnectedCached()) {
       const uint32_t qlLightSleepMs = buttonShortcutController.quickLockWaitMs(millis(), sleepTimeoutMs, 4000u);
       RenderLock lock(RenderLock::Mode::Try);
-      if (lock.ownsLock() && tryX4ClassicLightSleep(qlLightSleepMs, false, 0, lastActivityTime)) {
-        return;
+      if (lock.ownsLock()) {
+        if (tryX4ClassicLightSleep(qlLightSleepMs, false, 0, lastActivityTime)) {
+          return;
+        }
+        if (display.needsControllerIdle()) {
+          qlWaitMs = 0;
+        } else if (display.isControllerActive()) {
+          const uint32_t idleRemMs = display.controllerIdleRemainingMs();
+          if (idleRemMs > 0) qlWaitMs = std::min<uint32_t>(qlWaitMs, idleRemMs + 5u);
+        }
       }
     }
 #endif
-    waitForInput(buttonShortcutController.quickLockWaitMs(millis(), sleepTimeoutMs, idle ? idleWaitMs : 10));
+    if (qlWaitMs > 0) waitForInput(qlWaitMs);
     return;
   }
 
@@ -2932,6 +2948,12 @@ void loop() {
         }
       }
 #endif
+      if (display.needsControllerIdle()) {
+        waitMs = 0;
+      } else if (display.isControllerActive()) {
+        const uint32_t idleRemMs = display.controllerIdleRemainingMs();
+        if (idleRemMs > 0) waitMs = std::min<uint32_t>(waitMs, idleRemMs + 5u);
+      }
     }
   }
   if (skipLoopDelay) {
@@ -2939,6 +2961,6 @@ void loop() {
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
     if (idle) powerManager.setPowerSaving(true);
-    waitForInput(waitMs);
+    if (waitMs > 0) waitForInput(waitMs);
   }
 }
