@@ -1399,6 +1399,15 @@ bool ActivityManager::closeOpenEpubForUsbSync(std::string& path) {
   return true;
 }
 
+bool ActivityManager::tryCheckpointReaderForLowBattery(bool& attempted) {
+  auto* activity = findEpubReader();
+  if (!activity) {
+    attempted = true;
+    return true;
+  }
+  return static_cast<EpubReaderActivity*>(activity)->tryCheckpointForLowBattery(attempted);
+}
+
 bool ActivityManager::isReaderActivity() const {
   if (currentActivity && currentActivity->isReaderActivity()) {
     return true;

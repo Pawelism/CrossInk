@@ -812,6 +812,7 @@ class EpubReaderActivity final : public Activity {
   bool usesMenuButtonOrientation() const override;
   bool isEpubReaderActivity() const override { return true; }
   bool checkpointForUsbSync() { return saveProgressBeforeRestart(); }
+  bool tryCheckpointForLowBattery(bool& attempted);
   // ActivityManager holds RenderLock and immediately exits this activity.
   void captureSyncBookOnExit(SleepSyncBook& destination) { sleepSyncBook = &destination; }
   void onInputLockChanged(bool locked) override;

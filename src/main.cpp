@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <BoardConfig.h>
 #include <CrossInkHalFrontlight.h>
+#include <Epub.h>
 #include <FilePublication.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
@@ -39,6 +40,7 @@
 #include "util/SlideSwitchToggle.h"
 #endif
 #include "DeviceCapabilities.h"
+#include "util/RtcReadingProgress.h"
 #include "util/UsbSleepWakeToken.h"
 
 #ifdef SIMULATOR
@@ -111,6 +113,7 @@ inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_
 #include "activities/boot_sleep/ChargingBookPreparation.h"
 #include "activities/boot_sleep/ImageFolderIndex.h"
 #include "activities/home/BookActions.h"
+#include "activities/reader/EpubReaderUtils.h"
 #include "activities/reader/KOReaderSyncActivity.h"
 #include "activities/reader/ReaderUtils.h"
 #include "activities/reader/ReadingStatsUtils.h"
@@ -373,6 +376,9 @@ RTC_NOINIT_ATTR uint32_t silentReaderPageBuildBookHash;
 RTC_NOINIT_ATTR uint32_t silentReaderPageBuildPackedTarget;
 RTC_NOINIT_ATTR uint32_t silentReaderPageBuildFlags;
 RTC_NOINIT_ATTR UsbSleepWakeToken usbSleepWakeToken;
+RTC_NOINIT_ATTR RtcReadingProgressSlot rtcReadingProgressSlot;
+static RtcReadingProgressSlot recoveredRtcReadingProgress{};
+static bool hasRecoveredRtcReadingProgress = false;
 #if FREEINK_DEVICE_PICCO
 static SlideSwitchToggle piccoSlideSwitch;
 #endif
@@ -512,6 +518,27 @@ bool consumeSilentRestartReaderPageBuild(const std::string& bookPath, uint16_t& 
   spineIndex = static_cast<uint16_t>(packedTarget >> 16);
   targetPage = static_cast<uint16_t>(packedTarget & 0xFFFFU);
   autoPageTurnActive = (flags & SILENT_READER_PAGE_BUILD_AUTO_TURN) != 0;
+  return true;
+}
+
+void recordRtcReadingProgress(const std::string& bookPath, const uint16_t spineIndex, const uint16_t pageNumber,
+                              const uint16_t pageCount, const std::optional<uint32_t> visibleTextOffset) {
+  if (bookPath.empty() || pageCount == 0 || pageNumber >= pageCount) return;
+  rtcReadingProgressSlot.store(bookPath, spineIndex, pageNumber, pageCount, visibleTextOffset);
+}
+
+void clearRtcReadingProgress() { rtcReadingProgressSlot.clear(); }
+
+bool consumeRecoveredRtcReadingProgress(const std::string& bookPath, RecoveredRtcReadingProgress& out) {
+  if (!hasRecoveredRtcReadingProgress || !recoveredRtcReadingProgress.matchesBook(bookPath)) {
+    return false;
+  }
+  out.spineIndex = recoveredRtcReadingProgress.spineIndex;
+  out.pageNumber = recoveredRtcReadingProgress.pageNumber;
+  out.pageCount = recoveredRtcReadingProgress.pageCount;
+  out.visibleTextOffset = recoveredRtcReadingProgress.optionalVisibleTextOffset();
+  recoveredRtcReadingProgress.clear();
+  hasRecoveredRtcReadingProgress = false;
   return true;
 }
 
@@ -1681,6 +1708,12 @@ void setup() {
   const esp_sleep_wakeup_cause_t rawWakeupCause = esp_sleep_get_wakeup_cause();
   const bool usbSleepWake = usbSleepWakeToken.consume(rawResetReason == ESP_RST_SW);
   if (libraryScanSleepToken.consume(rawResetReason == ESP_RST_DEEPSLEEP)) library::restoreLibraryIndexAfterSleep();
+  const bool allowRtcProgressRecovery = rawResetReason != ESP_RST_POWERON && rawResetReason != ESP_RST_DEEPSLEEP;
+  if (allowRtcProgressRecovery && rtcReadingProgressSlot.isValid()) {
+    recoveredRtcReadingProgress = rtcReadingProgressSlot;
+    hasRecoveredRtcReadingProgress = true;
+  }
+  rtcReadingProgressSlot.clear();
 
 #ifdef ENABLE_SERIAL_LOG
 #ifdef CROSSPOINT_WAIT_FOR_USB_SERIAL
@@ -1940,6 +1973,22 @@ void setup() {
   pluginevents::refreshSubscriptions();
   Storage.installDateTimeCallback(&SETTINGS.clockUtcOffsetQ);
   APP_STATE.loadFromFile();
+  if (hasRecoveredRtcReadingProgress && !APP_STATE.openEpubPath.empty() &&
+      FsHelpers::hasEpubExtension(APP_STATE.openEpubPath) && Storage.exists(APP_STATE.openEpubPath.c_str())) {
+    RecoveredRtcReadingProgress recovered{};
+    if (consumeRecoveredRtcReadingProgress(APP_STATE.openEpubPath, recovered)) {
+      const std::string cachePath = Epub::cachePathForFilePath(APP_STATE.openEpubPath, "/.crosspoint");
+      if (Storage.ensureDirectoryExists(cachePath.c_str()) &&
+          EpubReaderUtils::saveProgressToCachePath(cachePath, APP_STATE.openEpubPath, recovered.spineIndex,
+                                                   recovered.pageNumber, recovered.pageCount,
+                                                   recovered.visibleTextOffset)) {
+        LOG_INF("BOOT", "Recovered mid-chapter EPUB progress from RTC: spine=%u page=%u/%u", recovered.spineIndex,
+                recovered.pageNumber, recovered.pageCount);
+      } else {
+        LOG_ERR("BOOT", "Failed to persist recovered RTC EPUB progress");
+      }
+    }
+  }
 #ifdef SIMULATOR
   prepareSimulatorSmokeState();
 #endif
@@ -2749,11 +2798,76 @@ void loop() {
       if (BatteryDiagnosticLog::enabled()) BatteryDiagnosticLog::pollChargeComplete(BoardConfig::ACTIVE.name);
 #endif
     }
-#if FREEINK_DEVICE_PICCO && CROSSINK_BATTERY_DIAG_LOG
   } else {
+#if FREEINK_DEVICE_PICCO && CROSSINK_BATTERY_DIAG_LOG
     BatteryDiagnosticLog::noteUsbDisconnected();
 #endif
   }
+#ifndef SIMULATOR
+  {
+    static unsigned long lastLowBatteryPollTime = 0UL;
+    static uint8_t lowBatterySaveConfirmCount = 0;
+    static uint8_t lowBatterySleepConfirmCount = 0;
+    static bool lowBatterySaved = false;
+    static bool lowBatterySavePending = false;
+    if (usbConnected) {
+      lowBatterySaveConfirmCount = 0;
+      lowBatterySleepConfirmCount = 0;
+      lowBatterySaved = false;
+      lowBatterySavePending = false;
+      lastLowBatteryPollTime = millis();
+    } else if (!deepSleepInProgress && !activityManager.requiresExclusiveStorageLoop()) {
+      constexpr uint16_t LOW_BATTERY_SAVE_PERCENT = 5;
+      constexpr uint16_t LOW_BATTERY_REARM_PERCENT = 10;
+      constexpr uint16_t LOW_BATTERY_SLEEP_PERCENT = 2;
+      constexpr uint8_t LOW_BATTERY_CONFIRM_READINGS = 2;
+      const unsigned long now = millis();
+      if (lastLowBatteryPollTime == 0UL || now - lastLowBatteryPollTime >= HalPowerManager::BATTERY_POLL_MS) {
+        lastLowBatteryPollTime = now;
+        uint16_t pct = 0;
+        if (powerManager.readBatteryPercentage(pct) && !gpio.isUsbConnected()) {
+          if (pct >= LOW_BATTERY_REARM_PERCENT) {
+            lowBatterySaved = false;
+            lowBatterySavePending = false;
+            lowBatterySaveConfirmCount = 0;
+            lowBatterySleepConfirmCount = 0;
+          } else {
+            if (pct <= LOW_BATTERY_SAVE_PERCENT) {
+              if (lowBatterySaveConfirmCount < LOW_BATTERY_CONFIRM_READINGS) ++lowBatterySaveConfirmCount;
+            } else {
+              lowBatterySaveConfirmCount = 0;
+            }
+            if (pct <= LOW_BATTERY_SLEEP_PERCENT) {
+              if (lowBatterySleepConfirmCount < LOW_BATTERY_CONFIRM_READINGS) ++lowBatterySleepConfirmCount;
+            } else {
+              lowBatterySleepConfirmCount = 0;
+            }
+            if (lowBatterySleepConfirmCount >= LOW_BATTERY_CONFIRM_READINGS) {
+              LOG_INF("PWR", "Critical battery (%u%%); entering deep sleep to protect progress", pct);
+              lowBatterySleepConfirmCount = 0;
+              enterDeepSleep(true);
+              lastActivityTime = millis();
+              return;
+            }
+            if (!lowBatterySaved && lowBatterySaveConfirmCount >= LOW_BATTERY_CONFIRM_READINGS &&
+                activityManager.isReaderActivity()) {
+              lowBatterySavePending = true;
+            }
+          }
+        }
+      }
+      if (lowBatterySavePending && !lowBatterySaved && activityManager.isReaderActivity() && !gpio.isUsbConnected()) {
+        bool attempted = false;
+        activityManager.tryCheckpointReaderForLowBattery(attempted);
+        if (attempted) {
+          lowBatterySaved = true;
+          lowBatterySavePending = false;
+          LOG_INF("PWR", "Low battery checkpoint saved while idle");
+        }
+      }
+    }
+  }
+#endif
 
   // Background delivery must not hold up text entry or wait for a screen
   // refresh after input was sampled: a stale touch-down can become a false hold.

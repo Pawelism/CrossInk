@@ -88,6 +88,7 @@
 #include "SdCardFontSystem.h"
 #include "SilentRestart.h"
 #include "WordRef.h"
+#include "util/RtcReadingProgress.h"
 #include "activities/home/RecentBookProgress.h"
 #include "activities/reader/ControlsOptionsActivity.h"
 #include "activities/settings/HyphenationManagerActivity.h"
@@ -2810,6 +2811,23 @@ void EpubReaderActivity::onEnter() {
         pendingSavedPositionResume = progress.hasPageCount && !resumePageBuildAfterRestart;
       }
     }
+    RecoveredRtcReadingProgress rtcRecovered{};
+    if (consumeRecoveredRtcReadingProgress(epub->getPath(), rtcRecovered)) {
+      progressLoaded = true;
+      currentSpineIndex = rtcRecovered.spineIndex;
+      nextPageNumber = rtcRecovered.pageNumber;
+      cachedSpineIndex = currentSpineIndex;
+      cachedChapterPageNumber = rtcRecovered.pageNumber;
+      cachedChapterTotalPageCount = rtcRecovered.pageCount;
+      if (rtcRecovered.visibleTextOffset.has_value()) {
+        cachedVisibleTextOffset = *rtcRecovered.visibleTextOffset;
+        pendingRelayoutReposition = true;
+        pendingSavedPositionResume = !resumePageBuildAfterRestart;
+      }
+      saveProgress(currentSpineIndex, nextPageNumber, rtcRecovered.pageCount);
+      LOG_INF("ERS", "Recovered mid-chapter progress from RTC on open: spine=%u page=%u/%u", rtcRecovered.spineIndex,
+              rtcRecovered.pageNumber, rtcRecovered.pageCount);
+    }
   }
   // Only a first open follows the guide; a saved position in spine 0 is intentional.
   if (!progressLoaded && currentSpineIndex == 0 && !pendingPercentJump) {
@@ -2948,7 +2966,9 @@ void EpubReaderActivity::onExit() {
   mappedInput.setReaderMode(false);
 
   const bool progressSaved = saveReadingProgress();
-  if (!progressSaved) {
+  if (progressSaved) {
+    clearRtcReadingProgress();
+  } else {
     LOG_ERR("ERS", "Failed to flush debounced reader progress on exit");
   }
   if (sleepSyncBook && epub) {
@@ -9404,6 +9424,7 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
     RecentBookProgress::saveCachedEpubPercent(*epub, spineIndex, currentPage, pageCount);
     const uint32_t positionKey = (static_cast<uint32_t>(spineIndex) << 16) | static_cast<uint16_t>(currentPage);
     progressSaveDebouncer.markPersisted(positionKey, static_cast<uint32_t>(pageCount));
+    clearRtcReadingProgress();
     pendingSyncDue.store(true, std::memory_order_relaxed);
   }
   return saved;
@@ -9450,12 +9471,26 @@ bool EpubReaderActivity::queueProgressSave(const int spineIndex, const int curre
   if (!forceSave && spineIndex == lastSavedSpineIndex && currentPage == lastSavedPage &&
       pageCount == lastSavedPageCount) {
     progressSaveDebouncer.markPersisted(positionKey, static_cast<uint32_t>(pageCount));
+    clearRtcReadingProgress();
     return true;
   }
   // Defer mid-chapter progress.bin writes to chapter changes, relayouts,
   // sleep, Back-to-Home, and restarts so normal page flips do zero SD writes.
+  // Mirror the position in reset-proof RTC RAM so crashes or unexpected resets
+  // still recover the exact page without adding SD I/O.
   const bool chapterChanged = prevSpine >= 0 && spineIndex != prevSpine;
   if (!forceSave && !chapterChanged) {
+    if (epub && spineIndex >= 0 && spineIndex <= 0xFFFF && currentPage >= 0 && pageCount > 0 && pageCount <= 0xFFFF &&
+        currentPage < pageCount) {
+      std::optional<uint32_t> visibleOffset;
+      if (section && spineIndex == currentSpineIndex && lastLoadedVisibleOffset &&
+          lastLoadedVisibleOffsetSpine == spineIndex && lastLoadedVisibleOffsetPage == currentPage &&
+          lastLoadedVisibleOffsetSig == section->layoutSignature()) {
+        visibleOffset = lastLoadedVisibleOffset;
+      }
+      recordRtcReadingProgress(epub->getPath(), static_cast<uint16_t>(spineIndex), static_cast<uint16_t>(currentPage),
+                               static_cast<uint16_t>(pageCount), visibleOffset);
+    }
     return true;
   }
   return saveProgress(spineIndex, currentPage, pageCount);
@@ -11342,4 +11377,30 @@ std::optional<StrId> EpubReaderActivity::checkpointBeforeRestart() {
   // The restart skips loop() and onExit(), so queue the book for sync now.
   flushPendingSyncMark();
   return error;
+}
+
+bool EpubReaderActivity::tryCheckpointForLowBattery(bool& attempted) {
+  RenderLock lock(*this, RenderLock::Mode::Try);
+  if (!lock.ownsLock()) {
+    attempted = false;
+    return false;
+  }
+  attempted = true;
+  if (section) section->releaseBuildFile();
+  suspendNextChapterBuild();
+
+  bool saved = checkpointReadingStatsBeforeRestart();
+  if (!activeFootnotePreview && section) {
+    resumeReadingPaceTimer("low_battery_checkpoint");
+  }
+  if (!saveReadingProgress()) {
+    LOG_ERR("READER", "Failed to save progress on low battery");
+    saved = false;
+  }
+  if (epub && !saveLinkStack()) {
+    LOG_ERR("READER", "Failed to save link return stack on low battery");
+    saved = false;
+  }
+  flushPendingSyncMark();
+  return saved;
 }

@@ -247,6 +247,8 @@ class ActivityManager {
   bool isHomeActivity() const;
   bool canSyncOpenEpubOverUsb() const;
   bool closeOpenEpubForUsbSync(std::string& path);
+  // Non-blocking low-battery checkpoint for an open EPUB reader. Sets attempted=false if a render holds RenderLock.
+  bool tryCheckpointReaderForLowBattery(bool& attempted);
   bool isReaderActivity() const;
   const Activity* inputActivity() const { return currentActivity.get(); }
   bool openReaderSettingsForTouchscreenEscapeHatch();
