@@ -245,14 +245,18 @@ bool ZipFileStreamReader::begin(const std::string& zipPathIn, const char* filena
   totalProduced = 0;
   compressedConsumed = 0;
 
-  readBuffer = static_cast<uint8_t*>(malloc(chunkSize));
+  const bool usePsram = ownedVerifiedStream && psramHeapAvailable() &&
+                        byteHeapSnapshot(MemoryPool::Psram).free >= (2U * chunkSize + 128U * 1024U);
+  readBuffer = usePsram ? makePsramByteBufferNoThrow(chunkSize) : makeDefaultByteBufferNoThrow(chunkSize);
+  if (!readBuffer && usePsram) readBuffer = makeDefaultByteBufferNoThrow(chunkSize);
   if (!readBuffer) {
     LOG_ERR("ZIP", "Failed to allocate cooperative read buffer (free=%u, maxAlloc=%u, chunk=%zu)", ESP.getFreeHeap(),
             ESP.getMaxAllocHeap(), chunkSize);
     abort();
     return false;
   }
-  outputBuffer = static_cast<uint8_t*>(malloc(chunkSize));
+  outputBuffer = usePsram ? makePsramByteBufferNoThrow(chunkSize) : makeDefaultByteBufferNoThrow(chunkSize);
+  if (!outputBuffer && usePsram) outputBuffer = makeDefaultByteBufferNoThrow(chunkSize);
   if (!outputBuffer) {
     LOG_ERR("ZIP", "Failed to allocate cooperative output buffer (free=%u, maxAlloc=%u, chunk=%zu)", ESP.getFreeHeap(),
             ESP.getMaxAllocHeap(), chunkSize);
@@ -262,7 +266,7 @@ bool ZipFileStreamReader::begin(const std::string& zipPathIn, const char* filena
 
   if (method == ZIP_METHOD_DEFLATED) {
     inflateCtx.fileRemaining = compressedSize;
-    inflateCtx.readBuf = readBuffer;
+    inflateCtx.readBuf = readBuffer.get();
     inflateCtx.readBufSize = chunkSize;
     if (!inflateCtx.reader.init(true, ownedVerifiedStream)) {
       LOG_ERR("ZIP", "Failed to init cooperative inflate reader (free=%u, maxAlloc=%u, chunk=%zu)", ESP.getFreeHeap(),
@@ -302,14 +306,14 @@ ZipStreamStatus ZipFileStreamReader::pump(Print& out, const size_t maxOutputByte
       active = false;
       return ZipStreamStatus::Done;
     }
-    const int readResult = zipFile.read(outputBuffer, toRead);
+    const int readResult = zipFile.read(outputBuffer.get(), toRead);
     zipFile.close();
     if (readResult <= 0) {
       LOG_ERR("ZIP", "Failed to read stored stream data: %d", readResult);
       return ZipStreamStatus::Error;
     }
     const size_t dataRead = static_cast<size_t>(readResult);
-    if (out.write(outputBuffer, dataRead) != dataRead) return ZipStreamStatus::Error;
+    if (out.write(outputBuffer.get(), dataRead) != dataRead) return ZipStreamStatus::Error;
     totalProduced += dataRead;
     if (totalProduced == static_cast<size_t>(uncompressedSize)) {
       active = false;
@@ -338,7 +342,7 @@ ZipStreamStatus ZipFileStreamReader::pump(Print& out, const size_t maxOutputByte
       break;
     }
 
-    const InflateStream::Status status = inflateCtx.reader.readAtMost(outputBuffer, outputLimit, &produced);
+    const InflateStream::Status status = inflateCtx.reader.readAtMost(outputBuffer.get(), outputLimit, &produced);
     compressedConsumed += beforeRemaining - inflateCtx.fileRemaining;
     inflateCtx.file = nullptr;
 
@@ -351,7 +355,7 @@ ZipStreamStatus ZipFileStreamReader::pump(Print& out, const size_t maxOutputByte
       break;
     }
 
-    if (produced > 0 && out.write(outputBuffer, produced) != produced) {
+    if (produced > 0 && out.write(outputBuffer.get(), produced) != produced) {
       result = ZipStreamStatus::Error;
       break;
     }
@@ -399,14 +403,8 @@ void ZipFileStreamReader::abort() {
   inflateCtx.fileRemaining = 0;
   inflateCtx.readBuf = nullptr;
   inflateCtx.readBufSize = 0;
-  if (readBuffer) {
-    free(readBuffer);
-    readBuffer = nullptr;
-  }
-  if (outputBuffer) {
-    free(outputBuffer);
-    outputBuffer = nullptr;
-  }
+  readBuffer.reset();
+  outputBuffer.reset();
   zipPath.clear();
   method = 0;
   dataOffset = 0;

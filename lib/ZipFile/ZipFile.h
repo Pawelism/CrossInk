@@ -1,6 +1,7 @@
 #pragma once
 #include <HalStorage.h>
 #include <InflateStream.h>
+#include <Memory.h>
 
 #include <memory>
 #include <string>
@@ -48,8 +49,8 @@ class ZipFileStreamReader {
   size_t chunkSize = 0;
   size_t totalProduced = 0;
   size_t compressedConsumed = 0;
-  uint8_t* readBuffer = nullptr;
-  uint8_t* outputBuffer = nullptr;
+  HeapByteBuffer readBuffer;
+  HeapByteBuffer outputBuffer;
   ZipStreamInflateCtx inflateCtx;
   bool active = false;
 };

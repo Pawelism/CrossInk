@@ -2361,10 +2361,12 @@ bool CssParser::loadFromCache(const CacheLoadMode mode) {
   const size_t freeHeapBeforeHydrate = ESP.getFreeHeap();
   const size_t arenaBytes = (static_cast<size_t>(ruleCount) * sizeof(CachedRule)) + CSS_RULE_ARENA_EXTRA_BYTES;
   const bool external = psramHeapAvailable();
-  // The index and descendant/STL containers remain internal. Only remove the
-  // arena payload from their budget, never their existing 80 KiB reserve.
-  const bool admitted = external ? MemoryBudget::canAllocateInternal(0, CSS_RULE_ARENA_MIN_FREE_AFTER_ALLOC,
-                                                                     MIN_LARGEST_BLOCK_FOR_RULE_GROWTH)
+  // On PSRAM boards the rule arena itself lives in PSRAM; only small STL/index
+  // structures stay internal, so keep hydration enabled down to the layout floor
+  // instead of falling back to slow SD seeks when internal DRAM sits at 50-79 KiB.
+  const bool admitted = external ? (MemoryBudget::canAllocateInternal(0, MemoryBudget::EPUB_LAYOUT_INTERNAL_RESERVE,
+                                                                      MIN_LARGEST_BLOCK_FOR_RULE_GROWTH) &&
+                                    MemoryBudget::canAllocatePsram(arenaBytes))
                                  : freeHeapBeforeHydrate >= MIN_FREE_HEAP_FOR_CSS_RULE_ARENA &&
                                        freeHeapBeforeHydrate >= arenaBytes + CSS_RULE_ARENA_MIN_FREE_AFTER_ALLOC;
   const size_t diskIndexBytes = static_cast<size_t>(ruleCount) * sizeof(SelectorEntry);

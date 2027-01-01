@@ -302,9 +302,9 @@ struct Runtime {
     if (workspace) return true;
     beginError = FontLoadError::Memory;
     // Persistent PSRAM arenas bound all FreeType scratch and cached coverage;
-    // keep the ~28 KiB hot lookup tables in internal DRAM when headroom allows
-    // so glyph metric/kerning/bitmap probes avoid thrashing S3's 32 KiB L1 cache.
-    constexpr size_t InternalTableReserveBytes = 96 * 1024;
+    // keep the ~28 KiB hot lookup tables in internal DRAM only when headroom
+    // comfortably covers opening an EPUB + background indexing too.
+    constexpr size_t InternalTableReserveBytes = 128 * 1024;
     HeapByteBuffer w;
     HeapByteBuffer p;
     HeapByteBuffer region0;

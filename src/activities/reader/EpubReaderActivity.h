@@ -512,6 +512,7 @@ class EpubReaderActivity final : public Activity {
   int nextChapterSiblingSpine = -1;
   bool chapterSiblingCountChanged = false;
   bool nextChapterBuildAttempted = false;
+  bool nextChapterBuildPausedForLowMemory = false;
   std::atomic<unsigned long> lastIdleIndexMs{0};
   enum class IdleChapterWork : uint8_t { None, BuildAhead, ContinueIndexing, PrepareNextChapter, RefreshCount };
   std::atomic<IdleChapterWork> idleChapterWork{IdleChapterWork::None};
@@ -582,6 +583,9 @@ class EpubReaderActivity final : public Activity {
   std::string footnotePreviewCacheSuffix(EpubRenderMode renderMode, const std::string& anchor) const;
   void clearFootnotePreviewState();
   void silentIndexNextChapterIfNeeded(uint16_t viewportWidth, uint16_t viewportHeight);
+  bool nextChapterBuildHasStartHeap(MemoryBudget::HeapSnapshot heap) const;
+  bool nextChapterBuildHasContinueHeap(MemoryBudget::HeapSnapshot heap) const;
+  void reclaimInternalHeapForNextChapter();
   bool advanceNextChapterBuild();
   void suspendNextChapterBuild();
   void cancelSilentPrefetchForInput();

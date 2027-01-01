@@ -169,6 +169,15 @@ bool readerInputWakePending() {
 
 constexpr uint32_t IDLE_SD_FONT_PREWARM_MIN_FREE = 64U * 1024U;
 constexpr uint32_t IDLE_SD_FONT_PREWARM_MIN_MAX_ALLOC = 40U * 1024U;
+// On PSRAM boards (e.g. X4 Classic / X4 Pro), InflateStream windows, CSS rule
+// arenas, framebuffers, and scalable font workspaces live in external PSRAM;
+// only parser state (~20 KiB) uses internal DRAM. Keep C3's 96 KiB internal
+// DRAM gate off PSRAM targets so background next-chapter indexing actually runs.
+constexpr uint32_t PSRAM_NEXT_CHAPTER_START_MIN_FREE = 48U * 1024U;
+constexpr uint32_t PSRAM_NEXT_CHAPTER_START_MIN_MAX_ALLOC = 24U * 1024U;
+constexpr uint32_t PSRAM_NEXT_CHAPTER_CONT_MIN_FREE = 32U * 1024U;
+constexpr uint32_t PSRAM_NEXT_CHAPTER_CONT_MIN_MAX_ALLOC = 16U * 1024U;
+constexpr size_t PSRAM_NEXT_CHAPTER_MIN_FREE_BYTES = 128U * 1024U;
 // On PSRAM-less C3 (e.g. Xteink X3), EpubGrayscale needs a transient ~52 KiB
 // whole-plane buffer plus 24 KiB free / 4 KiB maxAlloc reserve (~75 KiB / 55 KiB).
 // Keep neighbor page caching above that waterline while still fitting X3's
@@ -3363,7 +3372,39 @@ void EpubReaderActivity::advanceBackgroundSectionBuild() {
       readerInputWakePending() || lastPresentedSpine != currentSpineIndex ||
       lastPresentedPage != section->currentPage || (nextChapterBuildAttempted && !nextChapterBuild))
     return;
+  if (!nextChapterBuild && nextChapterBuildPausedForLowMemory &&
+      !nextChapterBuildHasStartHeap(MemoryBudget::snapshot()))
+    return;
   requestIdleChapterWork(IdleChapterWork::PrepareNextChapter);
+}
+
+bool EpubReaderActivity::nextChapterBuildHasStartHeap(const MemoryBudget::HeapSnapshot heap) const {
+  if (psramHeapAvailable()) {
+    return MemoryBudget::hasHeap(heap, PSRAM_NEXT_CHAPTER_START_MIN_FREE, PSRAM_NEXT_CHAPTER_START_MIN_MAX_ALLOC) &&
+           MemoryBudget::canAllocatePsram(PSRAM_NEXT_CHAPTER_MIN_FREE_BYTES);
+  }
+  return MemoryBudget::hasHeap(heap, MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE,
+                               MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC);
+}
+
+bool EpubReaderActivity::nextChapterBuildHasContinueHeap(const MemoryBudget::HeapSnapshot heap) const {
+  if (psramHeapAvailable()) {
+    return MemoryBudget::hasHeap(heap, PSRAM_NEXT_CHAPTER_CONT_MIN_FREE, PSRAM_NEXT_CHAPTER_CONT_MIN_MAX_ALLOC) &&
+           MemoryBudget::canAllocatePsram(PSRAM_NEXT_CHAPTER_MIN_FREE_BYTES);
+  }
+  return BackgroundBuildMemoryGuard::hasHeap(heap);
+}
+
+void EpubReaderActivity::reclaimInternalHeapForNextChapter() {
+  // Evict internal-DRAM caches only; preserve PSRAM prerenderedNextPage.
+  for (auto& slot : cachedNeighborPages) {
+    slot = {};
+  }
+  ImageBlock::releaseSessionPixelCache();
+  if (auto* fontCache = renderer.getFontCacheManager()) {
+    fontCache->releaseInactiveSdFontCaches(activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId());
+  }
+  releaseGrayscaleStripScratch();
 }
 
 bool EpubReaderActivity::advanceNextChapterBuild() {
@@ -3401,22 +3442,29 @@ bool EpubReaderActivity::advanceNextChapterBuild() {
     suspendNextChapterBuild();
   }
 
-  // On PSRAM devices (e.g. X4 Classic / X4 Pro) keep cached prev/current/next
-  // pages warm across incremental next-chapter ticks unless internal heap is tight.
-  if (!psramHeapAvailable() ||
-      (!nextChapterBuild &&
-       !MemoryBudget::hasHeap(MemoryBudget::snapshot(), MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE,
-                              MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC)) ||
-      (nextChapterBuild && !BackgroundBuildMemoryGuard::hasHeap(MemoryBudget::snapshot()))) {
-    clearNeighborPages();
-  }
   releaseGrayscaleStripScratch();
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
   bool finished = false;
   if (!nextChapterBuild) {
-    if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE,
-                               MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC))
+    auto heap = MemoryBudget::snapshot();
+    if (!psramHeapAvailable() || !nextChapterBuildHasStartHeap(heap)) {
+      if (!psramHeapAvailable()) {
+        clearNeighborPages();
+      } else {
+        reclaimInternalHeapForNextChapter();
+      }
+      heap = MemoryBudget::snapshot();
+    }
+    if (!nextChapterBuildHasStartHeap(heap)) {
+      if (!nextChapterBuildPausedForLowMemory) {
+        const auto psram = MemoryBudget::psramSnapshot();
+        LOG_INF("ERS", "Deferring async next-chapter index: spine=%d low heap (free=%u max=%u psram=%u)", nextSpine,
+                heap.freeHeap, heap.maxAllocHeap, psram.freeHeap);
+        nextChapterBuildPausedForLowMemory = true;
+      }
       return false;
+    }
+    nextChapterBuildPausedForLowMemory = false;
     const auto profile = buildProfileForRenderMode(normalizeRenderMode(SETTINGS.epubRenderMode));
     auto next =
         makeUniqueNoThrow<Section>(epub, nextSpine, renderer, sectionCacheSuffixForRenderMode(profile.renderMode));
@@ -3449,30 +3497,45 @@ bool EpubReaderActivity::advanceNextChapterBuild() {
       nextChapterBuild = std::move(next);
       nextChapterBuildMeta = {nextSpine,          fontId,        buildViewportWidth, buildViewportHeight,
                               profile.renderMode, layoutMismatch};
+      LOG_INF("ERS", "Started async %s index: spine=%d (free=%u max=%u)",
+              completeSibling ? "chapter sibling" : "next chapter", nextSpine, ESP.getFreeHeap(),
+              ESP.getMaxAllocHeap());
     } else if (!cancelled) {
       LOG_ERR("ERS", "Failed to start incremental next-chapter build: spine=%d", nextSpine);
       finishCandidate(false);
     }
-  } else if (!BackgroundBuildMemoryGuard::hasHeap(MemoryBudget::snapshot())) {
-    LOG_DBG("ERS", "Suspending incremental next-chapter build under memory pressure: spine=%d", nextSpine);
-    nextChapterBuild->suspendBuild(nextChapterBuildMeta.replacesLayout);
-    nextChapterBuild.reset();
-    nextChapterBuildMeta = {};
-    finishCandidate(false);
-  } else if (!nextChapterBuild->buildSomeMore(PSRAM_BACKGROUND_BUILD_PAGES_PER_TICK, /*singleParseStep=*/false,
-                                              &readerInputWakePending)) {
-    LOG_ERR("ERS", "Incremental next-chapter build failed: spine=%d", nextSpine);
-    nextChapterBuild.reset();
-    nextChapterBuildMeta = {};
-    finishCandidate(false);
-  } else if (nextChapterBuild->isBuildComplete()) {
-    finished = true;
-    LOG_DBG("ERS", "Idle %s ready: spine=%d pages=%u complete=1", completeSibling ? "chapter sibling" : "next chapter",
-            nextSpine, nextChapterBuild->pageCount);
-    nextChapterBuild.reset();
-    nextChapterBuildMeta = {};
-    if (failedCrossChapterPrerenderSpine == nextSpine) failedCrossChapterPrerenderSpine = -1;
-    finishCandidate(true);
+  } else {
+    auto heap = MemoryBudget::snapshot();
+    if (!nextChapterBuildHasContinueHeap(heap)) {
+      if (!psramHeapAvailable()) {
+        clearNeighborPages();
+      } else {
+        reclaimInternalHeapForNextChapter();
+      }
+      heap = MemoryBudget::snapshot();
+    }
+    if (!nextChapterBuildHasContinueHeap(heap)) {
+      LOG_INF("ERS", "Suspending async next-chapter index under low heap: spine=%d pages=%u free=%u max=%u", nextSpine,
+              nextChapterBuild->pageCount, heap.freeHeap, heap.maxAllocHeap);
+      nextChapterBuild->suspendBuild(nextChapterBuildMeta.replacesLayout);
+      nextChapterBuild.reset();
+      nextChapterBuildMeta = {};
+      finishCandidate(false);
+    } else if (!nextChapterBuild->buildSomeMore(PSRAM_BACKGROUND_BUILD_PAGES_PER_TICK, /*singleParseStep=*/false,
+                                                &readerInputWakePending)) {
+      LOG_ERR("ERS", "Incremental next-chapter build failed: spine=%d", nextSpine);
+      nextChapterBuild.reset();
+      nextChapterBuildMeta = {};
+      finishCandidate(false);
+    } else if (nextChapterBuild->isBuildComplete()) {
+      finished = true;
+      LOG_INF("ERS", "Async %s ready: spine=%d pages=%u", completeSibling ? "chapter sibling" : "next chapter",
+              nextSpine, nextChapterBuild->pageCount);
+      nextChapterBuild.reset();
+      nextChapterBuildMeta = {};
+      if (failedCrossChapterPrerenderSpine == nextSpine) failedCrossChapterPrerenderSpine = -1;
+      finishCandidate(true);
+    }
   }
   invalidatePageBufferAfterBuild(loansBefore);
   return finished || nextChapterBuild != nullptr;
@@ -3484,6 +3547,7 @@ void EpubReaderActivity::suspendNextChapterBuild() {
   nextChapterBuild.reset();  // Persist readable pages and close the parser's files before foreground work.
   nextChapterBuildMeta = {};
   nextChapterBuildAttempted = false;
+  nextChapterBuildPausedForLowMemory = false;
 }
 
 // Called with RenderLock held. Yield to foreground rendering between steps.
@@ -4026,12 +4090,13 @@ uint32_t EpubReaderActivity::limitIdleWait(const uint32_t now, const uint32_t wa
                  lastPresentedSpine == currentSpineIndex && lastPresentedPage == section->currentPage &&
                  (!nextChapterBuildAttempted || nextChapterBuild)) {
         const auto heap = MemoryBudget::snapshot();
-        indexingEligible = nextChapterBuild ? BackgroundBuildMemoryGuard::hasHeap(heap)
-                                            : MemoryBudget::hasHeap(heap, MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE,
-                                                                    MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC);
+        indexingEligible = nextChapterBuild
+                               ? nextChapterBuildHasContinueHeap(heap)
+                               : (!nextChapterBuildPausedForLowMemory || nextChapterBuildHasStartHeap(heap));
       }
       if (indexingEligible) {
-        const bool workQueued = queuedWork == IdleChapterWork::ContinueIndexing ||
+        const bool activeBuild = (!currentChapterComplete && section->isBuilding()) || nextChapterBuild != nullptr;
+        const bool workQueued = activeBuild || queuedWork == IdleChapterWork::ContinueIndexing ||
                                 queuedWork == IdleChapterWork::PrepareNextChapter ||
                                 queuedWork == IdleChapterWork::BuildAhead;
         limited = ReaderIdleSchedule::limitForIdleChapter(now, static_cast<uint32_t>(lastRenderCompleteMs),
@@ -7980,6 +8045,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       syncPageReadingPaceLayout(viewportWidth, viewportHeight);
     preparedNextSpineIndex = -1;
     nextChapterBuildAttempted = false;
+    nextChapterBuildPausedForLowMemory = false;
     nextChapterSiblingSpine = -1;
     chapterSiblingCountChanged = false;
     failedCrossChapterPrerenderSpine = -1;
@@ -8069,7 +8135,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
         if (completed) {
           adoptedNextChapter = true;
           loadedSection = true;
-          LOG_DBG("ERS", "Adopted and finalized next-chapter build: spine=%d pages=%u", currentSpineIndex,
+          LOG_INF("ERS", "Adopted and finalized next-chapter index: spine=%d pages=%u", currentSpineIndex,
                   section->pageCount);
         } else {
           section.reset();
@@ -8077,7 +8143,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       } else {
         adoptedNextChapter = true;
         loadedSection = true;
-        LOG_DBG("ERS", "Adopted active next-chapter build: spine=%d pages=%u", currentSpineIndex, section->pageCount);
+        LOG_INF("ERS", "Adopted active next-chapter index: spine=%d pages=%u", currentSpineIndex, section->pageCount);
       }
     } else {
       suspendNextChapterBuild();
@@ -10600,6 +10666,7 @@ void EpubReaderActivity::refreshChapterGroupEstimate(const uint16_t viewportWidt
     nextChapterSiblingSpine = -1;
     chapterSiblingCountChanged = false;
     nextChapterBuildAttempted = false;
+    nextChapterBuildPausedForLowMemory = false;
   }
   ChapterGroupEstimateCache refreshed;
   refreshed.currentSpineIndex = currentSpineIndex;
