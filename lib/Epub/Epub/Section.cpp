@@ -238,9 +238,11 @@ bool readSectionHeader(HalFile& f, SectionHeader& header) {
 }
 constexpr size_t SECTION_HTML_STREAM_CHUNK_SIZE = 8192;
 // One staging buffer per build (not per page) turns a page's hundreds of 1-4
-// byte field writes into a handful of SD writes. Larger fields (a long line's
-// text arena) bypass it; a failed allocation falls back to direct writes.
-constexpr size_t PAGE_WRITE_BUFFER_SIZE = 1024;
+// byte field writes into a handful of SD writes. Pages start mid-sector, so
+// 2 KiB lets SdFat coalesce multi-sector transfers instead of falling back to
+// single-sector writes. Larger fields (a long line's text arena) bypass it; a
+// failed allocation falls back to direct writes.
+constexpr size_t PAGE_WRITE_BUFFER_SIZE = 2048;
 constexpr size_t LOW_MEMORY_SECTION_HTML_STREAM_CHUNK_SIZE = 1024;
 
 class CancellableSectionHtmlOutput final : public Print {
