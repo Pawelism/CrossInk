@@ -489,14 +489,22 @@ class EpubReaderActivity final : public Activity {
   // One-shot guard for the silent restart used before EPUB layout fallback modes. The restart token
   // restores this guard after boot so the resumed attempt can fall through to those modes.
   bool lowMemoryPartialRestartAttempted = false;
+  struct NextChapterBuildMeta {
+    int spineIndex = -1;
+    int fontId = 0;
+    uint16_t viewportWidth = 0;
+    uint16_t viewportHeight = 0;
+    EpubRenderMode renderMode = EpubRenderMode::CrossInkDefault;
+    bool replacesLayout = false;
+  };
   bool hasIndexingPsram = false;
   std::unique_ptr<Section> nextChapterBuild;
+  NextChapterBuildMeta nextChapterBuildMeta{};
   // Idle work first walks the remaining members of the explicit chapter group.
   // This cursor survives a page redraw, but never a section or layout change.
   int nextChapterSiblingSpine = -1;
   bool chapterSiblingCountChanged = false;
   bool nextChapterBuildAttempted = false;
-  bool nextChapterBuildReplacesLayout = false;
   std::atomic<unsigned long> lastIdleIndexMs{0};
   enum class IdleChapterWork : uint8_t { None, BuildAhead, ContinueIndexing, PrepareNextChapter, RefreshCount };
   std::atomic<IdleChapterWork> idleChapterWork{IdleChapterWork::None};
@@ -577,6 +585,9 @@ class EpubReaderActivity final : public Activity {
   // main loop a chance to observe input between pages.
   static constexpr int INTERACTIVE_BUILD_PAGES_PER_CHUNK = 1;
   static constexpr int BACKGROUND_BUILD_PAGES_PER_TICK = 1;
+  // On PSRAM boards, renderIdle() yields after any 1 KiB parse step on pending
+  // hardware input, so 2-page slices finish chapters quickly without blocking turns.
+  static constexpr int PSRAM_BACKGROUND_BUILD_PAGES_PER_TICK = 2;
   // PSRAM readers fill a small window promptly, then continue at idle priority.
   // C3 readers without idle completion keep a larger on-demand buffer.
   static constexpr int PSRAM_BUILD_WINDOW = 3;

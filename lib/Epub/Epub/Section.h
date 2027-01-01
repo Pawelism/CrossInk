@@ -209,8 +209,9 @@ class Section {
 
   bool startBuild(const ReaderRenderSpec& spec, SectionBuildOptions buildOptions = {},
                   const std::function<void()>& popupFn = nullptr);
-  // Idle work may yield after one parser input block, even before a page is finished.
-  bool buildSomeMore(int maxPages, bool singleParseStep = false);
+  // Idle work may yield after one parser input block, even before a page is finished,
+  // or as soon as yieldNow signals pending input.
+  bool buildSomeMore(int maxPages, bool singleParseStep = false, bool (*yieldNow)() = nullptr);
   // One slice of the build's deferred font advance prewarm; false when none is left.
   bool prewarmSomeMore();
   void releaseBuildFile();
